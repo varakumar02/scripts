@@ -192,23 +192,27 @@ class BugBook:
     def save(self):
         dump_json(self.path, self.d)
 
-    def add(self, text, by, uid, chat, msg, links=()):
+    def add(self, text, by, uid, chat, msg, links=(), title=None):
         b = {"id": self.d["next"], "text": text, "by": by, "uid": uid, "chat": chat, "msg": msg,
-             "links": list(links), "date": int(time.time()), "resolved": None}
+             "title": title, "links": list(links), "date": int(time.time()), "resolved": None}
         self.d["next"] += 1
         self.d["bugs"].append(b)
         self.save()
         return b
 
-    def get(self, i):
-        return next((b for b in self.d["bugs"] if b["id"] == i), None)
+    def get(self, i, chat=None):
+        """Open bug #i; with `chat`, only if it was filed in that chat."""
+        return next((b for b in self.d["bugs"] if b["id"] == i and chat in (None, b["chat"])), None)
 
-    def listed(self, resolved):
-        return self.d["bugs"] + (load_json(self.done_path, []) if resolved else [])
+    def listed(self, resolved, chat=None):
+        """Open bugs (plus resolved ones); with `chat`, only that chat's."""
+        bugs = self.d["bugs"] + (load_json(self.done_path, []) if resolved else [])
+        return [b for b in bugs if chat in (None, b["chat"])]
 
-    def resolve(self, ids):
-        """Move bugs to the resolved file -> (moved bugs, [ids not open]). Ids are never reused."""
-        moved = [b for b in self.d["bugs"] if b["id"] in ids]
+    def resolve(self, ids, chat=None):
+        """Move bugs to the resolved file -> (moved bugs, [ids not open]). Ids are never reused.
+        With `chat`, bugs filed in other chats are left alone and reported as not open."""
+        moved = [b for b in self.d["bugs"] if b["id"] in ids and chat in (None, b["chat"])]
         for b in moved:
             b["resolved"] = int(time.time())
         if moved:
@@ -320,6 +324,22 @@ def pi_health():
     except (OSError, ValueError):
         pass
     return h
+
+
+def pack(groups, head, limit=3900):
+    """[(header, [bug lines])] -> messages under Telegram's 4096; a header always travels with a bug,
+    and a group that continues in the next message gets its header repeated."""
+    out, cur = [], head + "\n"
+    for header, lines in groups:
+        hdr, has = "\n" + header + "\n", False
+        for line in lines:
+            if len(cur) + (0 if has else len(hdr)) + len(line) + 1 > limit:
+                out.append(cur)
+                cur, has = "", False
+            cur += ("" if has else hdr) + line + "\n"
+            has = True
+    out.append(cur)
+    return [m.strip() for m in out]
 
 
 def bug_ids(rest):
@@ -841,7 +861,7 @@ class Bot:
         link = reply and msg_link(reply)
         num, _, note = rest.partition(" ")
         if num.lstrip("#").isdigit():                               # attach to an existing bug
-            b = self.bugs.get(int(num.lstrip("#")))
+            b = self.bugs.get(int(num.lstrip("#")), self.bug_scope(chat, msg))
             if not reply:
                 return self.say(chat, BUG_USAGE, mid)
             if not b:
@@ -861,7 +881,8 @@ class Bot:
             return self.say(chat, BUG_USAGE, mid)
         f = msg.get("from", {})
         by = "@" + f["username"] if f.get("username") else f.get("first_name", "someone")
-        b = self.bugs.add(text.strip()[:1000], by, f.get("id"), chat, mid, [link] if link else [])
+        b = self.bugs.add(text.strip()[:1000], by, f.get("id"), chat, mid, [link] if link else [],
+                          msg["chat"].get("title"))
         self.say(chat, f"🐛 Bug <b>#{b['id']}</b> logged, thanks!", mid)
 
     def may_edit(self, owner, msg, b):
@@ -869,26 +890,61 @@ class Bot:
         uid = msg.get("from", {}).get("id")
         return owner or ("sender_chat" not in msg and uid == b.get("uid")) or self.is_admin(msg)
 
-    def bug_line(self, b):
+    def bug_scope(self, chat, msg):
+        """Chat whose bugs a command may touch: the chat it runs in, so every group has its own list.
+        None (every chat's bugs) only in the owner's PM."""
+        return None if chat == self.owner and msg["chat"]["type"] == "private" else chat
+
+    def group_label(self, b):
+        """Where a bug was filed, for the owner's overview: 'Personal' (owner's PM), the group's title, else its id."""
+        c = b["chat"]
+        if c == self.owner:
+            return "Personal"
+        return self.groups.get(str(c), {}).get("title") or b.get("title") or ("Main group" if c == self.group else str(c))
+
+    def bug_line(self, b, tag=False):
         # emoji only to tell resolved ones apart in /bugs all; open bugs are plain lines
         links = b.get("links", [])
         refs = " ".join(f'<a href="{html.escape(l)}">{"msg" if len(links) == 1 else i}</a>' for i, l in enumerate(links, 1))
         return (f"{'✅ ' if b['resolved'] else ''}<b>#{b['id']}</b> {html.escape(b['text'])} — <i>{html.escape(b['by'])}</i>"
-                + (f" · 🔗 {refs}" if refs else ""))
+                + (f" · 🔗 {refs}" if refs else "")
+                + (f" · 📁 {html.escape(self.group_label(b))}" if tag else ""))
 
     def cmd_bugs(self, chat, mid, rest, owner, msg):
-        if rest.lower() == "all":
+        """In a group: that group's open bugs. In the owner's PM: every chat's bugs, grouped by where they
+        were filed. /bugs all adds resolved ones (owner); in the PM /bugs [all] <id or part of a title> filters."""
+        pm = self.bug_scope(chat, msg) is None
+        words = rest.split()
+        every = bool(words) and words[0].lower() == "all"
+        if every:
             if not owner:
                 return self.say(chat, DENIED, mid)
-            bugs, title = self.bugs.listed(True), "All bugs"
-        elif rest:
+            words = words[1:]
+        query = " ".join(words)
+        if query and not pm:
             return self.meh(chat, mid, "usage: /bugs, or /bugs all")
-        else:
-            bugs, title = self.bugs.listed(False), "Open bugs"
+        bugs = self.bugs.listed(every, None if pm else chat)
+        if query:
+            q = query.lower()
+            bugs = [b for b in bugs if q in str(b["chat"]) or q in self.group_label(b).lower()]
+        title = "All bugs" if every else "Open bugs"
         if not bugs:
-            return self.say(chat, "✨ No open bugs." if title == "Open bugs" else "✨ No bugs reported yet.", mid)
+            if query:
+                return self.say(chat, f"✨ No {'bugs' if every else 'open bugs'} for <i>{html.escape(query)}</i>.", mid)
+            return self.say(chat, "✨ No open bugs." if not every else "✨ No bugs reported yet.", mid)
+        head = f"🐛 <b>{title}</b> · {len(bugs)}"
+        if pm:                                                      # owner overview: one block per chat
+            by_chat = {}
+            for b in reversed(bugs):                                # newest first inside each chat
+                by_chat.setdefault(b["chat"], []).append(b)
+            order = sorted(by_chat, key=lambda c: (c != self.group, c != self.owner, self.group_label(by_chat[c][0]).lower()))
+            blocks = [(f"📁 <b>{html.escape(self.group_label(by_chat[c][0]))}</b> <code>{c}</code> · {len(by_chat[c])}",
+                       [self.bug_line(b) for b in by_chat[c]]) for c in order]
+            for i, text in enumerate(pack(blocks, head)):
+                self.say(chat, text, mid if i == 0 else None)
+            return
         lines = [self.bug_line(b) for b in reversed(bugs)]           # newest first
-        text, shown = f"🐛 <b>{title}</b> · {len(bugs)}\n\n", 0
+        text, shown = head + "\n\n", 0
         for line in lines:                                          # stay under Telegram's 4096
             if len(text) + len(line) > 3900:
                 break
@@ -904,7 +960,7 @@ class Bot:
         text = text.strip() or reply.get("text") or reply.get("caption") or ""
         if not num.lstrip("#").isdigit() or not text.strip():
             return self.say(chat, EDITBUG_USAGE, mid)
-        b = self.bugs.get(int(num.lstrip("#")))
+        b = self.bugs.get(int(num.lstrip("#")), self.bug_scope(chat, msg))
         if not b:
             return self.say(chat, f"No open bug <b>#{html.escape(num.lstrip('#'))}</b>. See /bugs for the numbers.", mid)
         if not self.may_edit(owner, msg, b):
@@ -993,10 +1049,12 @@ class Bot:
         ids = bug_ids(rest)
         if not ids:
             return self.meh(chat, mid, "usage: /resolve <id> [id…]")
-        changed, skipped = self.bugs.resolve(ids)
-        for b in changed:                                           # tell the reporter, under their report
-            self.say(b["chat"], f"✅ Bug <b>#{b['id']}</b> resolved", b["msg"])
-        out = ("✅ <b>Resolved</b>\n" + "\n".join(self.bug_line(b) for b in changed)) if changed else ""
+        pm = self.bug_scope(chat, msg) is None                      # PM: any chat's bug; a group: only its own
+        changed, skipped = self.bugs.resolve(ids, None if pm else chat)
+        for b in changed:                                           # tell the chat it was filed in, under the report
+            more = "" if b["chat"] == chat else "\n" + html.escape(b["text"])
+            self.say(b["chat"], f"✅ Bug <b>#{b['id']}</b> resolved" + more, b["msg"])
+        out = ("✅ <b>Resolved</b>\n" + "\n".join(self.bug_line(b, pm) for b in changed)) if changed else ""
         if skipped:
             out += ("\n" if out else "") + "⚠️ Skipped, no open bug: " + ", ".join(f"#{i}" for i in skipped)
         self.say(chat, out, mid)
@@ -1285,6 +1343,43 @@ def selftest():
         assert send(5, "/editbug 1 too late")[0].startswith("No open bug <b>#1")                              # resolved: not editable
         assert send(7, "/resolve") == ["MEH"] and send(7, "/resolve one") == ["MEH"]
         assert BugBook(BUGS).d["next"] == 6 and bug_ids("3 #5,7") == [3, 5, 7] and bug_ids("3 x") is None
+        # per-group bugs: every chat has its own list; only the owner's PM sees and resolves all of them
+        b.groups = {"-200": {"title": "Beta <crew>", "enabled": True, "cmds": ["bug", "bugs", "editbug", "resolve"]}}
+        assert send(5, "/bug beta crash", 20, chat=-200)[0].startswith("🐛 Bug <b>#6</b>") and b.bugs.get(6)["chat"] == -200
+        assert send(5, "/bug second beta", 21, chat=-200)[0].startswith("🐛 Bug <b>#7</b>")
+        o = send(5, "/bugs", chat=-200)[0]
+        assert o.startswith("🐛 <b>Open bugs</b> · 2") and "#6" in o and "#7" in o and "wifi" not in o, o
+        o = send(5, "/bugs")[0]                                           # the main group never sees beta's
+        assert "#2</b> wifi" in o and "#6" not in o and "#7" not in o and o.startswith("🐛 <b>Open bugs</b> · 1"), o
+        assert send(5, "/editbug 2 hijack", chat=-200)[0].startswith("No open bug <b>#2")        # another group's id
+        assert send(5, "/bug 2 x", 22, chat=-200, reply_to_message={"message_id": 3, "chat": g})[0].startswith("No open bug <b>#2")
+        assert b.bugs.get(2)["text"] == "wifi drops" and send(5, "/bugs all", chat=-200) == [DENIED]
+        assert send(5, "/resolve 6", chat=-200) == [DENIED]
+        o = send(7, "/resolve 2 7", chat=-200)                            # in a group: only its own bugs
+        assert o[0] == "✅ Bug <b>#7</b> resolved" and "Skipped, no open bug: #2" in o[1] and "📁" not in o[1], o
+        assert b.bugs.get(2) and not b.bugs.get(7)
+        assert send(7, "/bugs all", chat=-200)[0].startswith("🐛 <b>All bugs</b> · 2") and "#2" not in send(7, "/bugs all", chat=-200)[0]
+        assert send(7, "/bug my own note", 30, chat=7)[0].startswith("🐛 Bug <b>#8</b>")
+        o = send(7, "/bugs", chat=7)                                      # owner PM: everything, grouped
+        t = o[0]
+        assert len(o) == 1 and t.startswith("🐛 <b>Open bugs</b> · 3"), o
+        assert t.index("Main group") < t.index("Personal") < t.index("Beta &lt;crew&gt;") and "<code>-200</code>" in t, t
+        assert t.index("#2</b>") < t.index("#8</b>") < t.index("#6</b>")
+        assert "#6" in send(7, "/bugs beta", chat=7)[0] and "#2" not in send(7, "/bugs beta", chat=7)[0]
+        assert "#6" in send(7, "/bugs -200", chat=7)[0] and "#8" in send(7, "/bugs personal", chat=7)[0]
+        assert send(7, "/bugs nothing", chat=7) == ["✨ No open bugs for <i>nothing</i>."]
+        assert send(7, "/bugs 1", chat=-100) == ["MEH"] and send(5, "/bugs all x", chat=-100) == [DENIED]
+        assert send(7, "/editbug 6 beta crash on boot", chat=7)[0].startswith("✏️") and b.bugs.get(6)["text"] == "beta crash on boot"
+        o = send(7, "/resolve 6 8 2", chat=7)                             # PM: resolves anywhere, each chat is told
+        assert out[0] == (-100, "✅ Bug <b>#2</b> resolved\nwifi drops"), out
+        assert out[1] == (-200, "✅ Bug <b>#6</b> resolved\nbeta crash on boot") and out[2] == (7, "✅ Bug <b>#8</b> resolved"), out
+        assert all(x in o[3] for x in ("📁 Main group", "📁 Beta &lt;crew&gt;", "📁 Personal")), o
+        assert send(7, "/bugs", chat=7) == ["✨ No open bugs."] and "✅ <b>#6</b>" in send(7, "/bugs all", chat=7)[0]
+        for i in range(40):                                               # a long overview splits into several messages
+            b.bugs.add("long " * 40 + str(i), "@u7", 7, 7, 50 + i)
+        o = send(7, "/bugs", chat=7)
+        assert len(o) >= 2 and all(len(t) < 4096 and "Personal" in t for t in o), [len(t) for t in o]
+        b.groups = {}
         b.started = time.time() - 90061
         assert span(90061) == "1d 1h 1m" and send(5, "/ping x") == ["MEH"]
         assert light(True, 300) == "🟢 300ms" and light(True, 2000, True) == "🟡 SLOW" and light(False, 9, True) == "🔴 OFFLINE"

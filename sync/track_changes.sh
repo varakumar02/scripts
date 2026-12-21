@@ -91,6 +91,9 @@ COMMANDS:
         uncommitted or unpushed work in those project(s) is lost.
         Nothing is deleted when the remote can't be reached.
 
+  ${C_GREEN}-f, --force${C_RESET} [repo] | -dts
+        Short for '--sync [repo] -f', or '-dts -f' with -dts.
+
   ${C_GREEN}-dts, --dts${C_RESET} [-f|--force]
         Sync ONLY the projects declared in
         .repo/local_manifests/local_manifest.xml (every <project
@@ -174,6 +177,8 @@ EXAMPLES:
   ${SCRIPT_NAME} --sync hardware/oplus -f
   ${SCRIPT_NAME} -dts
   ${SCRIPT_NAME} -dts -f
+  ${SCRIPT_NAME} -f
+  ${SCRIPT_NAME} --device lemonade -f -dts
   ${SCRIPT_NAME} -t7
   ${SCRIPT_NAME} -t7-9
   ${SCRIPT_NAME} -t7 -v
@@ -1572,6 +1577,14 @@ main() {
     -s|--sync)
       shift
       cmd_sync "$@"
+      ;;
+    -f|--force)
+      shift
+      case "${1:-}" in
+        -dts|--dts) cmd_sync_dts -f ;;
+        -s|--sync) shift; cmd_sync -f "$@" ;;
+        *) cmd_sync -f "$@" ;;
+      esac
       ;;
     -l|--list)
       cmd_list

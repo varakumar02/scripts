@@ -10,7 +10,7 @@
 #   ./reposcan.sh                          -> short usage hint
 #   ./reposcan.sh --help                   -> full help
 #   ./reposcan.sh --sync [repo] [-f] [-- <args>]
-#   ./reposcan.sh -dts                     -> sync only local_manifest.xml's own projects
+#   ./reposcan.sh -dts [-f]                -> sync only local_manifest.xml's own projects
 #   ./reposcan.sh -t7 | -t7-9 [-v]          -> commit activity, no sync
 #   ./reposcan.sh --date 10/08/26[-DD/MM/YY] [-v]
 #   ./reposcan.sh --report [N|list]        -> view a saved sync log
@@ -84,14 +84,14 @@ COMMANDS:
         With [repo]: sync just that one project. [repo] can be the
         exact path (e.g. device/oneplus/lemonade) or a substring that
         matches one project's path or upstream name (e.g. lemonade).
-        With -f / --force: if the sync fails, wipe the local working
-        copy AND the matching .repo/projects/<path>.git (and
-        .repo/project-objects entry) for the affected project(s), then
-        retry the sync once. This is destructive — any uncommitted
-        local changes in the wiped project(s) are lost — so it's only
-        ever done when you explicitly pass -f.
+        With -f / --force: if the sync fails, retry the failed
+        project(s) with --force-sync. If they still fail, delete their
+        working copy AND .repo/projects/<path>.git (and the
+        .repo/project-objects entry), then sync them again. Any
+        uncommitted or unpushed work in those project(s) is lost.
+        Nothing is deleted when the remote can't be reached.
 
-  ${C_GREEN}-dts, --dts${C_RESET}
+  ${C_GREEN}-dts, --dts${C_RESET} [-f|--force]
         Sync ONLY the projects declared in
         .repo/local_manifests/local_manifest.xml (every <project
         path="..."> in that file) instead of a full 'repo sync' — i.e.
@@ -100,6 +100,7 @@ COMMANDS:
         the same before/after change report as --sync, scoped to those
         projects. Needs .repo/local_manifests/local_manifest.xml to
         exist (see --device above) and must be run from the ROM root.
+        -f works as in --sync.
 
   ${C_GREEN}-t<N>${C_RESET} [-v]            e.g. -t7    -> commits in the last 7 days
   ${C_GREEN}-t<N>-<M>${C_RESET} [-v]        e.g. -t7-9  -> commits from 9 days ago to 7 days ago
@@ -172,6 +173,7 @@ EXAMPLES:
   ${SCRIPT_NAME} --sync device/oneplus/lemonade
   ${SCRIPT_NAME} --sync hardware/oplus -f
   ${SCRIPT_NAME} -dts
+  ${SCRIPT_NAME} -dts -f
   ${SCRIPT_NAME} -t7
   ${SCRIPT_NAME} -t7-9
   ${SCRIPT_NAME} -t7 -v
@@ -548,7 +550,8 @@ clean_project() {
   rm -rf -- "./${path}"
   if [[ "$REPO_MODE" == "repo" ]]; then
     rm -rf -- ".repo/projects/${path}.git"
-    if [[ -n "$name" && "$name" != "-" ]]; then
+    # project-objects is shared by every path that uses the same project
+    if [[ -n "$name" && "$name" != "-" && "$(printf '%s\n' "${REPO_NAMES[@]}" | grep -cxF -- "$name")" -le 1 ]]; then
       rm -rf -- ".repo/project-objects/${name}.git"
     fi
   fi
@@ -558,15 +561,13 @@ clean_project() {
 #   mismatch - the local repo genuinely doesn't match what the manifest
 #              /remote expects (bad ref, unknown revision, corrupt
 #              object, unrelated histories, etc.) — the case -f is for.
-#   network  - looks like a transient connectivity/host/TLS problem.
-#              Wiping and re-cloning won't fix this, just retry.
-#   unknown  - anything else (auth failure, disk full, permissions,
-#              dirty working tree, etc.) — deliberately NOT auto-cleaned,
-#              since guessing wrong here can destroy uncommitted work.
+#   network  - connectivity/host/TLS problem, no access to the remote, or
+#              a full disk. A wiped project could not be fetched again.
+#   unknown  - anything else (dirty working tree, permissions, etc.).
 classify_sync_error() {
   local text="$1"
   if grep -qiE \
-    "could not resolve host|connection timed out|connection refused|network is unreachable|could not connect to|ssl_error|ssl connect error|empty reply from server|temporary failure in name resolution|the requested url returned error 5[0-9][0-9]|operation timed out|could not read from remote repository.*(timed out|network)" \
+    "could not resolve host|connection timed out|connection refused|network is unreachable|could not connect to|ssl_error|ssl connect error|empty reply from server|temporary failure in name resolution|the requested url returned error 5[0-9][0-9]|operation timed out|could not read from remote repository|permission denied \(publickey|repository .*not found|authentication failed|could not read username|no space left on device" \
     <<< "$text"; then
     echo "network"
     return
@@ -578,6 +579,58 @@ classify_sync_error() {
     return
   fi
   echo "unknown"
+}
+
+# Prints which of the given paths repo reported as failed. Only whole lines of
+# its "Failing repos" list and its "Cannot fetch/checkout <project>" errors
+# count, so a short path such as 'art' never matches by accident.
+failed_projects() {
+  local text="$1" p; shift
+  text="$(sed -E $'s/\\x1b\\[[0-9;]*[A-Za-z]//g; s/\\r//g; s/^.*Cannot (fetch|checkout) ([^ :]+).*$/\\2/' <<< "$text")"
+  for p in "$@"; do
+    grep -qxF -e "$p" -e "${REPO_NAMES[$p]:-$p}" <<< "$text" && printf '%s\n' "$p"
+  done
+  return 0
+}
+
+# -f: fixes the projects a 'repo sync' failed on. First --force-sync, then, if
+# that fails too, removes the project from the tree and .repo and syncs it
+# again. Uses the caller's SYNC_ARGS. Args: <sync output> <path>...
+force_fix_sync() {
+  local out="$1"; shift
+  local -a bad=("$@") still=() wiped=()
+  local p
+  if ! repo list -p >/dev/null 2>&1; then
+    echo "${C_RED}==> force: the manifest itself does not load — nothing wiped. Fix the error above first.${C_RESET}"
+    return 1
+  fi
+  [[ $# -gt 1 ]] && mapfile -t bad < <(failed_projects "$out" "$@")
+  if [[ "${#bad[@]}" -eq 0 ]]; then
+    echo "${C_YELLOW}==> force: could not tell which project failed — nothing wiped. Check the error above.${C_RESET}"
+    return 1
+  fi
+  if [[ "$(classify_sync_error "$out")" == "network" ]]; then
+    echo "${C_YELLOW}==> force: no connection, no access to the remote, or disk full — nothing wiped, it could not be downloaded again.${C_RESET}"
+    return 1
+  fi
+
+  echo "${C_YELLOW}==> force: retrying with --force-sync: ${bad[*]}${C_RESET}"
+  run_streamed out repo sync "${SYNC_ARGS[@]}" --force-sync "${bad[@]}" && return 0
+  if [[ "$(classify_sync_error "$out")" == "network" ]]; then
+    echo "${C_YELLOW}==> force: no connection, no access to the remote, or disk full — nothing wiped, it could not be downloaded again.${C_RESET}"
+    return 1
+  fi
+
+  mapfile -t still < <(failed_projects "$out" "${bad[@]}")
+  [[ "${#still[@]}" -gt 0 ]] && bad=("${still[@]}")
+  echo "${C_YELLOW}==> force: still failing — removing from the tree and .repo/projects: ${bad[*]}${C_RESET}"
+  for p in "${bad[@]}"; do
+    clean_project "$p" && wiped+=("$p")
+  done
+  [[ "${#wiped[@]}" -eq 0 ]] && return 1
+  echo "${C_BOLD}==> syncing again: ${wiped[*]}${C_RESET}"
+  run_streamed out repo sync "${SYNC_ARGS[@]}" --force-sync "${wiped[@]}" || return 1
+  [[ "${#wiped[@]}" -eq "${#bad[@]}" ]]
 }
 
 # prints a full, human-readable breakdown for one changed project,
@@ -834,36 +887,8 @@ cmd_sync() {
       run_streamed sync_out repo sync "${SYNC_ARGS[@]}" "$TARGET_REPO"
       sync_rc=$?
       if [[ $sync_rc -ne 0 && "$FORCE" -eq 1 ]]; then
-        local verdict
-        verdict="$(classify_sync_error "$sync_out")"
-        case "$verdict" in
-          mismatch)
-            if [[ " ${SYNC_ARGS[*]-} " == *" --force-sync "* ]]; then
-              # already tried --force-sync and it still failed — go straight to a full wipe
-              clean_project "$TARGET_REPO"
-              echo "${C_BOLD}==> retrying sync for ${TARGET_REPO}${C_RESET}"
-              run_streamed sync_out repo sync "${SYNC_ARGS[@]}" "$TARGET_REPO"
-              sync_rc=$?
-            else
-              echo "${C_YELLOW}==> repo/revision mismatch confirmed — retrying with --force-sync first (less destructive than wiping)${C_RESET}"
-              run_streamed sync_out repo sync "${SYNC_ARGS[@]}" --force-sync "$TARGET_REPO"
-              sync_rc=$?
-              if [[ $sync_rc -ne 0 ]]; then
-                echo "${C_YELLOW}==> --force-sync wasn't enough — falling back to a full wipe of ${TARGET_REPO}${C_RESET}"
-                clean_project "$TARGET_REPO"
-                echo "${C_BOLD}==> retrying sync for ${TARGET_REPO}${C_RESET}"
-                run_streamed sync_out repo sync "${SYNC_ARGS[@]}" "$TARGET_REPO"
-                sync_rc=$?
-              fi
-            fi
-            ;;
-          network)
-            echo "${C_YELLOW}==> that looks like a network failure, not a repo mismatch — not wiping anything. Check your connection and retry.${C_RESET}"
-            ;;
-          *)
-            echo "${C_YELLOW}==> sync failed for a reason that isn't a confirmed repo/revision mismatch — not auto-wiping. -f only cleans on confirmed mismatches; inspect the error above and retry manually.${C_RESET}"
-            ;;
-        esac
+        force_fix_sync "$sync_out" "$TARGET_REPO"
+        sync_rc=$?
       fi
     else
       # With a hand-copied project present, sync every other project by name
@@ -883,40 +908,8 @@ cmd_sync() {
       run_streamed sync_out repo sync "${SYNC_ARGS[@]}" "${SYNC_PROJECTS[@]}"
       sync_rc=$?
       if [[ $sync_rc -ne 0 && "$FORCE" -eq 1 ]]; then
-        local verdict
-        verdict="$(classify_sync_error "$sync_out")"
-        if [[ "$verdict" == "network" ]]; then
-          echo "${C_YELLOW}==> that looks like a network failure, not a repo mismatch — not wiping anything. Check your connection and retry.${C_RESET}"
-        elif [[ "$verdict" == "mismatch" ]]; then
-          echo "${C_YELLOW}==> full sync reported a repo/revision mismatch — looking for affected project(s)${C_RESET}"
-          local mismatch_lines
-          mismatch_lines="$(grep -iE "couldn't find remote ref|reference is not a tree|not a valid object name|unadvertised object|bad object|does not have any commits yet|bad revision|no such ref|remote ref does not exist|unable to read tree|revision .* not found|manifest.*(mismatch|does not match)|not a valid ref|unrelated histories|repository .* not found|does not exist|hooks is different in|cannot overwrite a local work tree|force-sync not enabled|is different in .* vs .*project-objects" <<< "$sync_out")"
-          local -a failed_paths=()
-          for path in "${REPO_PATHS[@]}"; do
-            if grep -qF "$path" <<< "$mismatch_lines"; then
-              failed_paths+=("$path")
-            fi
-          done
-          if [[ "${#failed_paths[@]}" -gt 0 ]]; then
-            echo "${C_YELLOW}==> retrying with --force-sync for: ${failed_paths[*]}${C_RESET}"
-            local retry_out
-            run_streamed retry_out repo sync "${SYNC_ARGS[@]}" --force-sync "${failed_paths[@]}"
-            sync_rc=$?
-            if [[ $sync_rc -ne 0 ]]; then
-              echo "${C_YELLOW}==> --force-sync wasn't enough — falling back to a full wipe of: ${failed_paths[*]}${C_RESET}"
-              for path in "${failed_paths[@]}"; do
-                clean_project "$path"
-              done
-              echo "${C_BOLD}==> retrying sync for: ${failed_paths[*]}${C_RESET}"
-              repo sync "${SYNC_ARGS[@]}" "${failed_paths[@]}"
-              sync_rc=$?
-            fi
-          else
-            echo "${C_YELLOW}mismatch detected but couldn't pin down which project(s) from the output — not auto-wiping. Check the error above.${C_RESET}"
-          fi
-        else
-          echo "${C_YELLOW}==> sync failed for a reason that isn't a confirmed repo/revision mismatch — not auto-wiping. -f only cleans on confirmed mismatches; inspect the error above.${C_RESET}"
-        fi
+        force_fix_sync "$sync_out" "${REPO_PATHS[@]}"
+        sync_rc=$?
       fi
     fi
   else
@@ -1281,6 +1274,12 @@ parse_local_manifest_paths() {
 }
 
 cmd_sync_dts() {
+  local FORCE=0
+  local -a SYNC_ARGS=()
+  case "${1:-}" in
+    -f|--force) FORCE=1 ;;
+    ?*) echo "${C_YELLOW}ignoring unknown -dts flag: $1${C_RESET}" >&2 ;;
+  esac
   [[ -d .repo ]] || {
     echo "${C_RED}not a repo tree (no .repo/ here) — run from the ROM root${C_RESET}"
     return 2
@@ -1325,6 +1324,10 @@ cmd_sync_dts() {
   local sync_out sync_rc
   run_streamed sync_out repo sync "${REPO_PATHS[@]}"
   sync_rc=$?
+  if [[ "$sync_rc" -ne 0 && "$FORCE" -eq 1 ]]; then
+    force_fix_sync "$sync_out" "${REPO_PATHS[@]}"
+    sync_rc=$?
+  fi
   if [[ "$sync_rc" -ne 0 ]]; then
     echo "${C_RED}sync failed — see ${LOG_FILE}${C_RESET}"
     rm -f "$BEFORE_SNAPSHOT" "$AFTER_SNAPSHOT"
@@ -1586,7 +1589,8 @@ main() {
       cmd_repo_lookup "$1"
       ;;
     -dts|--dts)
-      cmd_sync_dts
+      shift
+      cmd_sync_dts "$@"
       ;;
     -r|--report)
       shift

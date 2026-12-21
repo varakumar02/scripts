@@ -1508,7 +1508,7 @@ cmd_restore_state() {
 switch_manifest() {
   local dev="$1" src="$REPO_ROOT/local_manifests/$1.xml"
   [[ -f "$src" ]] || {
-    echo "${C_RED}no manifest for '$dev' — have: $(cd "$REPO_ROOT/local_manifests" && echo *.xml)${C_RESET}" >&2
+    echo "${C_RED}no manifest for '$dev' — have: $(cd "$REPO_ROOT/local_manifests" && printf '%s\n' *.xml | sed 's/\.xml$//' | paste -sd' ')${C_RESET}" >&2
     exit 2
   }
   [[ -d .repo ]] || {

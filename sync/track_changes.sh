@@ -89,7 +89,8 @@ COMMANDS:
         working copy AND .repo/projects/<path>.git (and the
         .repo/project-objects entry), then sync them again. Any
         uncommitted or unpushed work in those project(s) is lost.
-        Nothing is deleted when the remote can't be reached.
+        A project whose remote can't be reached is left alone; the
+        others are still fixed.
 
   ${C_GREEN}-f, --force${C_RESET} [repo] | -dts
         Short for '--sync [repo] -f', or '-dts -f' with -dts.
@@ -261,7 +262,7 @@ discover_repos() {
         [[ -n "$full" ]] && n="$full"
       fi
       REPO_NAMES["$p"]="$n"
-    done < <(repo list 2>/dev/null)
+    done < <(repo list ${LIST_ALL:+-a} 2>/dev/null)
   fi
 
   # fall back to a plain git forest if 'repo' gave us nothing (or isn't
@@ -521,7 +522,8 @@ cmd_clean_src() {
 # server that can't fetch it). repo would try to replace it and fail, and -f
 # would wipe it, so syncs skip it and clean_project refuses it.
 is_hand_copied() {
-  [[ "$REPO_MODE" == "repo" && -d "./$1" && ! -e "./$1/.git" ]]
+  # a broken .git link is a damaged checkout, not a copied folder
+  [[ "$REPO_MODE" == "repo" && -d "./$1" && ! -e "./$1/.git" && ! -L "./$1/.git" ]]
 }
 
 # Prints the given paths minus hand-copied ones; names each skipped one on stderr.
@@ -555,8 +557,12 @@ clean_project() {
   rm -rf -- "./${path}"
   if [[ "$REPO_MODE" == "repo" ]]; then
     rm -rf -- ".repo/projects/${path}.git"
-    # project-objects is shared by every path that uses the same project
-    if [[ -n "$name" && "$name" != "-" && "$(printf '%s\n' "${REPO_NAMES[@]}" | grep -cxF -- "$name")" -le 1 ]]; then
+    # project-objects goes by the manifest's own project name, and is shared by
+    # every path that uses the same project
+    local list
+    list="$(repo list -a 2>/dev/null)"
+    name="$(awk -F ' : ' -v p="$path" '$1 == p { print $2 }' <<< "$list")"
+    if [[ -n "$name" && "$(awk -F ' : ' -v n="$name" '$2 == n' <<< "$list" | wc -l)" -eq 1 ]]; then
       rm -rf -- ".repo/project-objects/${name}.git"
     fi
   fi
@@ -598,44 +604,49 @@ failed_projects() {
   return 0
 }
 
-# -f: fixes the projects a 'repo sync' failed on. First --force-sync, then, if
-# that fails too, removes the project from the tree and .repo and syncs it
-# again. Uses the caller's SYNC_ARGS. Args: <sync output> <path>...
+# -f: fixes the projects a 'repo sync' failed on. All of them are first retried
+# together with --force-sync. Each one that still fails is then handled on its
+# own: removed from the tree and .repo and synced again. A project whose remote
+# can't be reached is left alone and does not hold back the others.
+# Uses the caller's SYNC_ARGS. Args: <sync output> <path>...
 force_fix_sync() {
   local out="$1"; shift
-  local -a bad=("$@") still=() wiped=()
+  local -a bad=("$@") all=() still=() fixed=() left=()
   local p
-  if ! repo list -p >/dev/null 2>&1; then
-    echo "${C_RED}==> force: the manifest itself does not load — nothing wiped. Fix the error above first.${C_RESET}"
+  if ! mapfile -t all < <(repo list -a -p 2>/dev/null) || [[ "${#all[@]}" -eq 0 ]]; then
+    echo "${C_RED}==> force: the manifest itself does not load — nothing removed. Fix the error above first.${C_RESET}"
     return 1
   fi
-  [[ $# -gt 1 ]] && mapfile -t bad < <(failed_projects "$out" "$@")
+  [[ $# -gt 1 ]] && mapfile -t bad < <(failed_projects "$out" "${all[@]}")
   if [[ "${#bad[@]}" -eq 0 ]]; then
-    echo "${C_YELLOW}==> force: could not tell which project failed — nothing wiped. Check the error above.${C_RESET}"
-    return 1
-  fi
-  if [[ "$(classify_sync_error "$out")" == "network" ]]; then
-    echo "${C_YELLOW}==> force: no connection, no access to the remote, or disk full — nothing wiped, it could not be downloaded again.${C_RESET}"
+    echo "${C_YELLOW}==> force: could not tell which project failed — nothing removed. Check the error above.${C_RESET}"
     return 1
   fi
 
-  echo "${C_YELLOW}==> force: retrying with --force-sync: ${bad[*]}${C_RESET}"
+  echo "${C_YELLOW}==> force: retrying ${#bad[@]} failed project(s) with --force-sync: ${bad[*]}${C_RESET}"
   run_streamed out repo sync "${SYNC_ARGS[@]}" --force-sync "${bad[@]}" && return 0
-  if [[ "$(classify_sync_error "$out")" == "network" ]]; then
-    echo "${C_YELLOW}==> force: no connection, no access to the remote, or disk full — nothing wiped, it could not be downloaded again.${C_RESET}"
-    return 1
-  fi
-
   mapfile -t still < <(failed_projects "$out" "${bad[@]}")
   [[ "${#still[@]}" -gt 0 ]] && bad=("${still[@]}")
-  echo "${C_YELLOW}==> force: still failing — removing from the tree and .repo/projects: ${bad[*]}${C_RESET}"
+
   for p in "${bad[@]}"; do
-    clean_project "$p" && wiped+=("$p")
+    # alone, so the error is this project's own
+    if [[ "${#bad[@]}" -gt 1 ]] && run_streamed out repo sync "${SYNC_ARGS[@]}" --force-sync "$p"; then
+      fixed+=("$p"); continue
+    fi
+    if [[ "$(classify_sync_error "$out")" == "network" ]]; then
+      echo "${C_YELLOW}==> force: '$p' can't be downloaded (no connection, no access or disk full) — left as it is${C_RESET}"
+      left+=("$p"); continue
+    fi
+    if clean_project "$p" && run_streamed out repo sync "${SYNC_ARGS[@]}" --force-sync "$p"; then
+      fixed+=("$p")
+    else
+      left+=("$p")
+    fi
   done
-  [[ "${#wiped[@]}" -eq 0 ]] && return 1
-  echo "${C_BOLD}==> syncing again: ${wiped[*]}${C_RESET}"
-  run_streamed out repo sync "${SYNC_ARGS[@]}" --force-sync "${wiped[@]}" || return 1
-  [[ "${#wiped[@]}" -eq "${#bad[@]}" ]]
+  [[ "${#fixed[@]}" -gt 0 ]] && echo "${C_GREEN}==> force: fixed: ${fixed[*]}${C_RESET}"
+  [[ "${#left[@]}" -eq 0 ]] && return 0
+  echo "${C_RED}==> force: still failing: ${left[*]}${C_RESET}"
+  return 1
 }
 
 # prints a full, human-readable breakdown for one changed project,
@@ -828,6 +839,7 @@ sync_apks() {
 cmd_sync() {
   local TARGET_QUERY="" FORCE=0
   local SYNC_ARGS=()
+  local LIST_ALL=1   # plain 'repo list' hides projects whose checkout is broken
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -900,7 +912,7 @@ cmd_sync() {
       # instead of the whole manifest.
       local -a SYNC_PROJECTS=()
       local -a all_paths=()
-      mapfile -t all_paths < <(repo list -p 2>/dev/null)
+      mapfile -t all_paths < <(repo list -a -p 2>/dev/null)
       local p
       for p in "${all_paths[@]}"; do
         if is_hand_copied "$p"; then

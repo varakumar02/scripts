@@ -25,7 +25,7 @@ WEB_ROOT="/var/www/html/${WEB_USER}"                            # nothing outsid
 DEVICE="lemonade"
 GMS_VARIANT="core"            # default GMS variant; override with -g/--gms
 DEFAULT_BUILD_TYPE="userdebug"
-JOBS="$(nproc)"
+JOBS="$(getconf _NPROCESSORS_ONLN)"   # not nproc: it obeys OMP_NUM_THREADS (4 on the server)
 
 # [SEPOLICY] targets. selinux_policy is the one confirmed working; sepolicy
 # is left here, commented, to re-enable without touching any logic below.
@@ -96,7 +96,7 @@ Usage: ./$SCRIPT_NAME [eng|userdebug|user] [options]
   -m, --no-memguard   single attempt, no retry loop
       --no-publish    build only, don't touch $WEB_ROOT
       --no-camera-check  [CAMERA] skip the vendor/oplus/camera(-blobs) check
-  -j N                override job count (default: \$(nproc) = $JOBS)
+  -j N                override job count (default: online CPUs = $JOBS)
   -h, --help          this help
 
 Build type is the first positional arg. If omitted you'll be prompted

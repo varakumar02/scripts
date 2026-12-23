@@ -25,10 +25,11 @@
 <!-- codesigning -->
 <project name="Jammy555/vendor_evolution-priv_keys-template" path="vendor/lineage-priv/keys" revision="master" remote="lunaris-gh" />
 
-<!-- build.sh (detects Axion or Lunaris) and track_changes.sh at the ROM root -->
+<!-- build.sh, track_changes.sh and otauploader.sh at the ROM root (build.sh and otauploader.sh detect Axion or Lunaris) -->
 <project name="varakumar02/scripts" path="scripts" revision="aox" remote="github-ssh">
 <linkfile src="build/build.sh" dest="build.sh" />
 <linkfile src="sync/track_changes.sh" dest="track_changes.sh" />
+<linkfile src="release/otauploader.sh" dest="otauploader.sh" />
 </project>
 
 </manifest>

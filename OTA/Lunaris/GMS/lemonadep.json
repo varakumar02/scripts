@@ -1,0 +1,30 @@
+{
+  "response": [
+    {
+      "maintainer": "",
+      "oem": "OnePlus",
+      "device": "lemonadep",
+      "filename": "",
+      "download": "",
+      "timestamp": 0,
+      "md5": "",
+      "sha256": "",
+      "size": 0,
+      "version": "",
+      "os_patch_level": "",
+      "os_sdk_level": 36,
+      "buildtype": "",
+      "forum": "",
+      "gapps": "yes",
+      "firmware": "",
+      "modem": "",
+      "bootloader": "",
+      "recovery": "",
+      "paypal": "",
+      "telegram": "",
+      "dt": "https://github.com/LunarisAOSP-Oneplus9Series/android_device_oneplus_lemonadep",
+      "common-dt": "https://github.com/LunarisAOSP-Oneplus9Series/android_device_oneplus_sm8350-common",
+      "kernel": "https://github.com/LunarisAOSP-Oneplus9Series/android_kernel_oneplus_sm8350"
+    }
+  ]
+}

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# otauploader.sh — push a finished AxionOS build + recovery images to
-# SourceForge (sftp) and/or pixeldrain (filesystem API), then publish its
-# Updater-app OTA manifest to the varakumar02/scripts repo. Run from the
-# build root (the dir containing `out/`).
+# otauploader.sh — push a finished AxionOS or LunarisOS build + recovery images
+# to SourceForge (sftp, Axion only) and/or pixeldrain (filesystem API), then
+# publish its Updater-app OTA manifest (Axion: this repo; Lunaris: printed for
+# the LunarisAOSP-Oneplus9Series/OTA op9 branch). Run from the build root (the
+# dir containing `out/`). The ROM is detected from the tree like build.sh does;
+# --rom axion|lunaris overrides it.
+#
+# pixeldrain layout:
+#   Axion:   Axion/<device>/<N>.x/<zip>          + <N>.x/recovery/<date>_<img>
+#   Lunaris: Lunaris/Builds/<device>/<zip>       + <device>/recovery/<date>_<img>
 #
 # Secrets (PIXELDRAIN_API_KEY, SSHPASS, PIXELDRAIN_RETENTION) are read from
 # scripts/.env if it exists -- see .env.example. Never hardcode a key here.
@@ -15,6 +21,7 @@
 #   ./otauploader.sh --device lemonade -sf        # SourceForge, show summary, ask
 #   ./otauploader.sh --device lemonade -pd        # pixeldrain only
 #   ./otauploader.sh --device lemonade -sf -pd    # both targets
+#   ./otauploader.sh --rom lunaris --device lemonade -pd   # force the ROM instead of detecting it
 #   ./otauploader.sh --device lemonade -sf -au    # skip the summary prompt
 #                                        #   (a brand-new version folder still prompts)
 #   ./otauploader.sh --beta             # test build: upload straight to <device>/test/
@@ -56,6 +63,7 @@ SF_PROJECT="axion-os"   # SourceForge unix name -- lowercase, frs SFTP paths are
 PD_API="https://pixeldrain.com/api"
 PD_ROOT="Axion"         # top-level folder under /me on pixeldrain
 DEVICE=""   # required: --device <name>
+ROM_TYPE="${ROM_TYPE:-}"   # axion | lunaris; empty = detect from the tree (--rom)
 IMAGES=(boot.img vendor_boot.img vbmeta.img dtbo.img vendor_dlkm.img super_empty.img)
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -85,6 +93,7 @@ while [[ $# -gt 0 ]]; do
         --get) STATE_GET=1; shift ;;
         --bak) STATE_BAK=1; shift ;;
         --device) DEVICE="$2"; shift 2 ;;
+        --rom) ROM_TYPE="$2"; shift 2 ;;
         --sourceforge|-sf) DO_SF=1; shift ;;
         --pixeldrain|-pd)
             case "${2:-}" in
@@ -93,7 +102,7 @@ while [[ $# -gt 0 ]]; do
             esac
             ;;
         --help|-h)
-            sed -n '2,48p' "$0"; exit 0 ;;
+            sed -n '2,57p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -101,6 +110,26 @@ done
 abort() { echo "error: $*" >&2; exit 1; }
 
 (( DO_SF || DO_PD )) || [[ -n $PD_CMD ]] || abort "no upload target given: pass -sf (SourceForge) and/or -pd (pixeldrain)"
+
+# Which ROM this build root is (same test as build.sh): Lunaris' version.mk
+# sets LUNARIS_VERSION, Axion's envsetup defines the 'axion' lunch function.
+if [[ -z $ROM_TYPE && -z $PD_CMD ]]; then
+    if grep -qs '^LUNARIS_VERSION' vendor/lineage/config/version.mk; then
+        ROM_TYPE=lunaris
+    elif grep -qsE '^(function axion|axion ?\(\))' build/make/envsetup.sh; then
+        ROM_TYPE=axion
+    else
+        abort "could not tell whether this is an Axion or a Lunaris tree; pass --rom axion or --rom lunaris"
+    fi
+fi
+case "${ROM_TYPE:-axion}" in
+    axion)   ROM_NAME="Axion";   ZIP_GLOB="axion-*-\${DEVICE}.zip" ;;
+    lunaris) ROM_NAME="Lunaris"; ZIP_GLOB="Lunaris-AOSP-\${DEVICE}-*.zip"
+             PD_ROOT="Lunaris"
+             (( DO_SF )) && abort "Lunaris builds are not on SourceForge: use -pd" ;;
+    *) abort "--rom must be axion or lunaris" ;;
+esac
+zip_glob() { eval "printf '%s' \"$ZIP_GLOB\""; }   # ZIP_GLOB for the device in $DEVICE
 [[ -n $PD_CMD || -n $DEVICE ]] || abort "no device given: pass --device <name> (e.g. --device lemonade)"
 
 if [[ ( $DO_PD -eq 1 || -n $PD_CMD ) && -z "${PIXELDRAIN_API_KEY:-}" ]]; then
@@ -291,6 +320,9 @@ fi
 
 SF_BASE="/home/frs/project/$SF_PROJECT/$DEVICE"
 PD_BASE="me/$PD_ROOT/$DEVICE"   # path under the pixeldrain filesystem API, minus version dir
+# Lunaris: one folder per device under Builds/, no version folders, so the
+# device folder takes the place of Axion's <N>.x folder.
+[[ $ROM_TYPE == lunaris ]] && PD_BASE="me/$PD_ROOT/Builds"
 
 # pd_put_state <verdir> -- upload $STATE_FILE as <verdir>/synced_state.txt. The
 # file already there becomes synced_state.txt.bak (replacing the previous
@@ -311,6 +343,9 @@ if (( SYNC_STATE_ONLY )); then
     (( STATE_GET )) || [[ -f $STATE_FILE ]] || abort "$STATE_FILE not found — run track_changes.sh --save-state [tag] from the build root first"
     if (( BETA )); then
         verdir="test"
+        [[ $ROM_TYPE == lunaris ]] && verdir="$DEVICE/test"
+    elif [[ $ROM_TYPE == lunaris ]]; then
+        verdir="$DEVICE"
     elif (( DRY_RUN )); then
         verdir="<newest N.x>"   # never connect during --dry-run
     else
@@ -345,15 +380,15 @@ print(max(v, key=lambda n: int(n[:-2])) if v else "")') || abort "pixeldrain: co
 fi
 
 # --device picks both the folder (out/target/product/<device>) and the zip
-# name (axion-*-<device>.zip). When either is missing, say which devices do
+# name (axion-*-<device>.zip / Lunaris-AOSP-<device>-*.zip). When either is missing, say which devices do
 # have a build here instead of only naming the one that was asked for.
 have_builds() {
     local d list=()
     for d in out/target/product/*/; do
         d=${d%/}; d=${d##*/}
-        compgen -G "out/target/product/$d/axion-*-$d.zip" >/dev/null && list+=("$d")
+        compgen -G "out/target/product/$d/$(DEVICE=$d zip_glob)" >/dev/null && list+=("$d")
     done
-    (( ${#list[@]} )) && echo "builds found here for: ${list[*]}" || echo "no axion-*.zip for any device under out/target/product"
+    (( ${#list[@]} )) && echo "builds found here for: ${list[*]}" || echo "no $ROM_NAME zip for any device under out/target/product"
 }
 [[ -d out/target/product ]] || abort "out/target/product not found — run this from the build root"
 [[ -d out/target/product/$DEVICE ]] || abort "there is no $DEVICE build: out/target/product/$DEVICE does not exist ($(have_builds))"
@@ -386,10 +421,10 @@ open_master() {
 
 # --- 1. discover the ROM zip ------------------------------------------------
 ROM=$(find "out/target/product/$DEVICE" -maxdepth 1 -type f \
-        -name "axion-*-${DEVICE}.zip" \
+        -name "$(zip_glob)" \
         ! -name '*INCREMENTAL*' ! -name '*target_files*' \
         -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
-[[ -n "$ROM" ]] || abort "there is no $DEVICE zip: no axion-*-${DEVICE}.zip under out/target/product/$DEVICE ($(have_builds))"
+[[ -n "$ROM" ]] || abort "there is no $DEVICE zip: no $(zip_glob) under out/target/product/$DEVICE ($(have_builds))"
 # The name alone can lie (a renamed or copied zip): the package's own OTA
 # metadata names the device it was built for. That is ro.product.device,
 # which the OnePlus trees override with the stock name (DeviceName=).
@@ -403,11 +438,18 @@ fi
 
 # --- 2. parse version + date from the basename ------------------------------
 base=${ROM##*/}
-ver=${base#axion-}; ver=${ver%%-*}          # 2.8
-verdir="${ver%%.*}.x"                       # 2.x
-(( BETA )) && verdir="test"                 # --beta: no version logic, always test/
+if [[ $ROM_TYPE == lunaris ]]; then
+    # Lunaris-AOSP-<device>-<type>-<version>-<GMS|VANILLA>-<YYYYMMDDHH>.zip
+    ver=$(cut -d- -f5 <<<"$base")               # 3.14
+    verdir="$DEVICE"                            # no version folders: Builds/<device>/
+    (( BETA )) && verdir="$DEVICE/test"
+else
+    ver=${base#axion-}; ver=${ver%%-*}          # 2.8
+    verdir="${ver%%.*}.x"                       # 2.x
+    (( BETA )) && verdir="test"                 # --beta: no version logic, always test/
+fi
 
-[[ $base =~ -([0-9]{8,14})- ]] || abort "couldn't find an 8-14 digit date segment in $base"
+[[ $base =~ -([0-9]{8,14})(-|\.zip$) ]] || abort "couldn't find an 8-14 digit date segment in $base"
 date=${BASH_REMATCH[1]:0:8}                 # truncate the time-of-day variant to YYYYMMDD
 
 # --- 3. collect images (missing = warn + skip, not fatal) ------------------
@@ -500,6 +542,8 @@ OUT_JSON="$REPO_ROOT/OTA/$FLAVOR/$DEVICE.json"
 MANIFEST=""
 if (( BETA )); then
     :   # beta builds never reach the Updater app
+elif [[ $ROM_TYPE == lunaris ]]; then
+    :   # Lunaris: the op9 entry is printed after the pixeldrain upload (step 8)
 elif [[ -f "$SRC_JSON" ]]; then
     MANIFEST=$(sed 's|"url":[[:space:]]*".*"|"url": "'"$DL_URL"'"|' "$SRC_JSON")
 else
@@ -515,7 +559,7 @@ echo
 targets=()
 [[ $DO_SF -eq 1 ]] && targets+=("SourceForge")
 [[ $DO_PD -eq 1 ]] && targets+=("pixeldrain")
-echo "OTA upload (${targets[*]}) — Axion $ver ($date)$( (( BETA )) && echo ' [BETA -> test/, no manifest]')"
+echo "OTA upload (${targets[*]}) — $ROM_NAME $ver ($date)$( (( BETA )) && echo ' [BETA -> test/, no manifest]')"
 echo
 
 if [[ $DO_SF -eq 1 && $SF_NEW_FOLDER -eq 1 ]]; then
@@ -531,7 +575,7 @@ if [[ $DO_SF -eq 1 && $SF_NEW_FOLDER -eq 1 ]]; then
     echo
 fi
 if [[ $DO_PD -eq 1 && $PD_NEW_FOLDER -eq 1 ]]; then
-    echo "!! NEW pixeldrain VERSION FOLDER — will be created:"
+    echo "!! NEW pixeldrain $( [[ $ROM_TYPE == lunaris ]] && echo DEVICE || echo VERSION ) FOLDER — will be created:"
     echo "     /$PD_BASE/$verdir/"
     echo "     /$PD_BASE/$verdir/recovery/"
     if [[ -d "$FIRMWARE_SRC" ]]; then
@@ -628,8 +672,9 @@ pd_prune_old_builds() {
 import json, re, sys
 d, rec = json.loads(sys.argv[3]), json.loads(sys.argv[4])
 device, keep = sys.argv[1], int(sys.argv[2])
-pat = re.compile(r'^axion-.*-' + re.escape(device) + r'\.zip\$')
-datepat = re.compile(r'-(\d{8,14})-')
+pat = re.compile(r'^axion-.*-' + re.escape(device) + r'\.zip\$' if sys.argv[5] == 'axion'
+                 else r'^Lunaris-AOSP-' + re.escape(device) + r'-.*\.zip\$')
+datepat = re.compile(r'-(\d{8,14})(-|\.zip\$)')
 files, names = [], set()
 for c in d.get('children', []):
     if c.get('type') != 'file':
@@ -650,7 +695,7 @@ for c in rec.get('children', []):
     m = re.match(r'^(\d{8})_', c['name'])
     if c.get('type') == 'file' and m and m.group(1) not in kept:
         print(f'recovery/{c[\"name\"]}\t{m.group(1)}\t{c.get(\"file_size\", 0)}')
-" "$DEVICE" "$PIXELDRAIN_RETENTION" "$listing" "$rec" > "$PRUNE_LIST"
+" "$DEVICE" "$PIXELDRAIN_RETENTION" "$listing" "$rec" "$ROM_TYPE" > "$PRUNE_LIST"
 
     [[ -s $PRUNE_LIST ]] || return 0
     echo
@@ -693,11 +738,39 @@ if [[ $DO_PD -eq 1 ]]; then
 
     pd_prune_old_builds
 
-    if [[ -n "$MANIFEST" ]]; then
+    # Public download URL: the shared $PD_ROOT folder's id + the path below it
+    # (Axion: <device>/<N>.x/<zip>, Lunaris: Builds/<device>/<zip>).
+    if [[ -n "$MANIFEST" || ( $ROM_TYPE == lunaris && $BETA -eq 0 ) ]]; then
         PD_BUCKET=$(pd_bucket_id)
-        PD_DL_URL="$PD_API/filesystem/$PD_BUCKET/$DEVICE/$verdir/$base"
+        PD_DL_URL="$PD_API/filesystem/$PD_BUCKET/${PD_BASE#me/$PD_ROOT/}/$verdir/$base"
+    fi
+    if [[ -n "$MANIFEST" ]]; then
         MANIFEST=$(sed 's|"url":[[:space:]]*".*"|"url": "'"$PD_DL_URL"'"|' <<<"$MANIFEST")
     fi
+fi
+
+# --- 8a. Lunaris: print the op9 OTA entry --------------------------------------
+# The Lunaris Updater reads LunarisAOSP-Oneplus9Series/OTA (branch op9), a
+# separate repo, so the entry is printed for it instead of committed here.
+# Same fields as that repo; timestamp is the zip's date stamp as UTC epoch.
+if [[ $ROM_TYPE == lunaris && $BETA -eq 0 && $DO_PD -eq 1 ]]; then
+    sha=$(awk '{print $1; exit}' "$ROM.sha256sum" 2>/dev/null || true)
+    [[ -n $sha ]] || sha=$(sha256sum "$ROM" | awk '{print $1}')
+    stamp=${BASH_REMATCH[1]:-}
+    [[ $base =~ -([0-9]{10})\.zip$ ]] && stamp=${BASH_REMATCH[1]}
+    ts=$(date -u -d "${stamp:0:8} ${stamp:8:2}:00" +%s)
+    old=$(curl -fsS "https://raw.githubusercontent.com/LunarisAOSP-Oneplus9Series/OTA/refs/heads/op9/$DEVICE.json" 2>/dev/null || echo '{}')
+    echo
+    echo "OTA entry for LunarisAOSP-Oneplus9Series/OTA, branch op9, $DEVICE.json:"
+    python3 - "$old" "$DEVICE" "$base" "$PD_DL_URL" "$ts" "$(awk '{print $1}' "$MD5_DIR/$base.md5")" "$sha" "$(stat -c%s "$ROM")" "$ver" <<'PY'
+import json, sys
+old, dev, name, url, ts, md5, sha, size, ver = sys.argv[1:]
+prev = (json.loads(old).get("response") or [{}])[0]
+entry = {"maintainer": prev.get("maintainer", ""), "oem": prev.get("oem", "oneplus"), "device": dev,
+         "filename": name, "download": url, "timestamp": int(ts), "md5": md5, "sha256": sha,
+         "size": int(size), "version": ver, "note": prev.get("note", "")}
+print(json.dumps({"response": [entry]}, indent=2))
+PY
 fi
 
 # --- 8. publish the OTA manifest ---------------------------------------------

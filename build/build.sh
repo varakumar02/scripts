@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 #
-# build.sh — AxionOS OP9 (lemonade) build + publish wrapper
+# build.sh — AxionOS / LunarisOS OP9 (lemonade, lemonadep) build + publish wrapper
 #
-# Drives the axion build via Axion's own 'ax -b' wrapper, retries
+# Detects which ROM the tree is (Axion or Lunaris, see detect_rom), builds it
+# the way that ROM builds (Axion: 'axion' lunch + 'ax -b'; Lunaris: 'lunch
+# lineage_<device>-<release>-<type>' + 'm bacon'), retries
 # automatically when the remote build server kills the compile for memory
 # pressure ([MEMGUARD]), and publishes the finished zip to the web root
 # ([PUBLISH]). OTA (incremental / target_files) is intentionally never
@@ -23,7 +25,7 @@ DOWNLOAD_BASE_URL="https://ferrari.serverhive.in/${WEB_USER}"   # host is fixed;
 WEB_ROOT="/var/www/html/${WEB_USER}"                            # nothing outside this is ever touched
 
 DEVICE="lemonade"
-GMS_VARIANT="core"            # default GMS variant; override with -g/--gms
+GMS_VARIANT="core"            # Axion GMS variant; override with -g/--gms (Lunaris: WITH_GMS in the device tree)
 DEFAULT_BUILD_TYPE="userdebug"
 JOBS="$(getconf _NPROCESSORS_ONLN)"   # not nproc: it obeys OMP_NUM_THREADS (4 on the server)
 
@@ -78,6 +80,8 @@ DO_MEMGUARD=1
 DO_PUBLISH=1
 DO_CAMERA_CHECK=1
 BUILD_TYPE=""
+GMS_GIVEN=0
+ROM="${ROM:-}"   # axion | lunaris; empty = detect from the tree
 
 log() { printf '%s\n' "$*"; }
 log_tagged() { printf '[%s] %s\n' "$1" "${*:2}"; }
@@ -87,7 +91,9 @@ usage() {
 Usage: ./$SCRIPT_NAME [eng|userdebug|user] [options]
 
   -d, --device NAME   target device (default: $DEVICE), e.g. lemonade, lemonadep
-  -g, --gms VARIANT   GMS variant (default: $GMS_VARIANT): pico, core, gms|full, vanilla|va
+  -r, --rom NAME      axion or lunaris (default: detected from the tree)
+  -g, --gms VARIANT   Axion GMS variant (default: $GMS_VARIANT): pico, core, gms|full, vanilla|va
+                      (Lunaris has no variant: the device tree's WITH_GMS decides)
   -f, --force         [MEMGUARD] retry on ANY failure, not just memory kills
       --sepolicy      [SEPOLICY] run the sepolicy check before the full build
       --sepolicy-only [SEPOLICY] run only the sepolicy check, then exit
@@ -125,7 +131,16 @@ while [[ $# -gt 0 ]]; do
             fi
             shift 2
             ;;
+        -r|--rom)
+            ROM="$2"
+            if [[ ! "$ROM" =~ ^(axion|lunaris)$ ]]; then
+                log "Error: -r/--rom must be axion or lunaris."
+                exit 1
+            fi
+            shift 2
+            ;;
         -g|--gms)
+            GMS_GIVEN=1
             GMS_VARIANT="$2"
             if [[ -z "$GMS_VARIANT" ]]; then
                 log "Error: -g/--gms requires a variant name."
@@ -195,6 +210,36 @@ if [[ ! -f "$ROM_ROOT/build/envsetup.sh" ]]; then
     log "Error: $ROM_ROOT/build/envsetup.sh not found."
     log "Run this script from the root of the ROM tree."
     exit 1
+fi
+
+# Which ROM the tree is: Lunaris' version.mk sets LUNARIS_VERSION, Axion's
+# envsetup defines the 'axion' lunch function.
+detect_rom() {
+    if grep -qs '^LUNARIS_VERSION' "$ROM_ROOT/vendor/lineage/config/version.mk"; then
+        echo lunaris
+    elif grep -qsE '^(function axion|axion ?\(\))' "$ROM_ROOT/build/make/envsetup.sh"; then
+        echo axion
+    fi
+}
+if [[ -z "$ROM" ]]; then
+    ROM="$(detect_rom)"
+    if [[ -z "$ROM" ]]; then
+        log "Error: could not tell whether $ROM_ROOT is Axion or Lunaris; pass -r axion or -r lunaris."
+        exit 1
+    fi
+fi
+log_tagged ROM "$ROM"
+if [[ "$ROM" == "lunaris" ]]; then
+    if [[ "$GMS_GIVEN" -eq 1 ]]; then
+        log_tagged ROM "ignoring -g $GMS_VARIANT: Lunaris takes GMS from the device tree (WITH_GMS)"
+    fi
+    GMS_VARIANT="device tree (WITH_GMS)"
+    # lunch needs the release config name, e.g. bp4a
+    LUNARIS_RELEASE="$(sed -n 's/^aosp_target_release=//p' "$ROM_ROOT/vendor/lineage/vars/aosp_target_release" 2>/dev/null)"
+    if [[ -z "$LUNARIS_RELEASE" ]]; then
+        log "Error: no aosp_target_release in vendor/lineage/vars/aosp_target_release."
+        exit 1
+    fi
 fi
 
 if [[ "$DO_PUBLISH" -eq 1 ]]; then
@@ -270,6 +315,15 @@ human_size() {
     numfmt --to=iec-i --suffix=B "$1" 2>/dev/null || echo "${1}B"
 }
 
+# Lunch for the detected ROM. Runs inside the build subshells, after envsetup.
+rom_lunch() {
+    if [[ "$ROM" == "lunaris" ]]; then
+        lunch "lineage_${DEVICE}-${LUNARIS_RELEASE}-${BUILD_TYPE}"
+    else
+        axion "$DEVICE" "$BUILD_TYPE" "$GMS_VARIANT"
+    fi
+}
+
 # --------------------------------------------------------------------------
 # [SEPOLICY]
 # --------------------------------------------------------------------------
@@ -279,7 +333,7 @@ run_sepolicy() {
         cd "$ROM_ROOT" || exit 1
         # shellcheck disable=SC1091
         source build/envsetup.sh
-        axion "$DEVICE" "$BUILD_TYPE" "$GMS_VARIANT" || exit 1
+        rom_lunch || exit 1
         for target in "${SEPOLICY_TARGETS[@]}"; do
             log_tagged SEPOLICY "m -j$JOBS $target"
             m "-j$JOBS" "$target" || exit 1
@@ -348,18 +402,26 @@ run_build_attempt() {
         log_tagged BUILD "rm -rf out/"
         rm -rf "$ROM_ROOT/out"
     else
-        log_tagged BUILD "out/ left intact — ax will still run its own unconditional 'm installclean'"
+        if [[ "$ROM" == "lunaris" ]]; then
+            log_tagged BUILD "out/ left intact"
+        else
+            log_tagged BUILD "out/ left intact — ax will still run its own unconditional 'm installclean'"
+        fi
     fi
 
     (
         cd "$ROM_ROOT" || exit 1
         # shellcheck disable=SC1091
         source build/envsetup.sh
-        axion "$DEVICE" "$BUILD_TYPE" "$GMS_VARIANT" || exit 1
-        # -b (bacon), not -br (brunch) — ax's -br re-lunches via
-        # brunch/breakfast and drops the job count on the way; -b runs
-        # 'm bacon "$jCount"' directly and actually honors -j.
-        ax -b "-j$JOBS" "$BUILD_TYPE"
+        rom_lunch || exit 1
+        if [[ "$ROM" == "lunaris" ]]; then
+            m bacon "-j$JOBS"
+        else
+            # -b (bacon), not -br (brunch) — ax's -br re-lunches via
+            # brunch/breakfast and drops the job count on the way; -b runs
+            # 'm bacon "$jCount"' directly and actually honors -j.
+            ax -b "-j$JOBS" "$BUILD_TYPE"
+        fi
     ) 2>&1 | tee -a "$BUILD_LOG"
     return "${PIPESTATUS[0]}"
 }
@@ -368,7 +430,8 @@ run_build_attempt() {
 # [PUBLISH]
 # --------------------------------------------------------------------------
 find_output_zip() {
-    local zip
+    local zip pattern="axion-*-${DEVICE}.zip"
+    [[ "$ROM" == "lunaris" ]] && pattern="Lunaris-AOSP-${DEVICE}-*.zip"
     zip="$(grep -a 'Package Complete:' "$BUILD_LOG" | tail -n1 | sed -E 's/^Package Complete:[[:space:]]*//')"
     if [[ -n "$zip" && -f "$ROM_ROOT/$zip" ]]; then
         echo "$ROM_ROOT/$zip"
@@ -380,7 +443,7 @@ find_output_zip() {
     fi
     # Fallback: newest full zip, excluding OTA incremental / target_files.
     find "$ROM_ROOT/out/target/product/$DEVICE" -maxdepth 1 -type f \
-        -name "axion-*-${DEVICE}.zip" \
+        -name "$pattern" \
         ! -name "*INCREMENTAL*" ! -name "*target_files*" \
         -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-
 }
@@ -431,7 +494,7 @@ publish_zip() {
         return 1
     fi
 
-    # AxionOS bakes the date into the zip name, so multiple builds the same
+    # Both ROMs bake the date into the zip name, so multiple builds the same
     # day produce the exact same filename. Every build gets a -N suffix
     # (starting at -1, never bare) so same-day builds are unambiguous at a
     # glance, and an existing file is never overwritten -- just pick the
@@ -562,6 +625,8 @@ fi
     echo "=========================================="
     echo "         build.sh summary"
     echo "=========================================="
+    echo "ROM          : $ROM"
+    echo "Device       : $DEVICE"
     echo "Build type   : $BUILD_TYPE"
     echo "GMS variant  : $GMS_VARIANT"
     echo "Attempts     : $attempt"

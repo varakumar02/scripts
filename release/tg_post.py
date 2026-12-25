@@ -3,8 +3,8 @@
 
   ./tg_post.sh                      list the ROMs and their posts
   ./tg_post.sh axion                official release post
-  ./tg_post.sh axion -p build       newest build on pixeldrain (--beta: from test/)
-  ./tg_post.sh lunaris              newest build in the Lunaris OTA repo
+  ./tg_post.sh axion -p release       newest build on pixeldrain (--beta: from test/)
+  ./tg_post.sh lunaris              newest build on pixeldrain, notes from its changelog
   ./tg_post.sh groups               groups the bot can post and pin in
 
   -d, --device <name>   lemonade (default) or lemonadep
@@ -33,7 +33,7 @@ pixeldrain. The other groups come from the bot's own list (what /groups shows): 
 bot's machine, or over ssh when BOT_SSH is set (e.g. BOT_SSH="-i ~/.ssh/key user@host"), and kept in
 release/telegram/groups.json for when that machine is off.
 """
-import argparse, base64, configparser, datetime, hashlib, html, json, os, re, shlex, subprocess, sys, tempfile
+import argparse, base64, configparser, datetime, hashlib, html, json, os, re, shlex, subprocess, sys, tempfile, time
 import email.utils, urllib.error, urllib.parse, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -41,7 +41,6 @@ REPO = os.path.dirname(HERE)
 ROMS = os.path.join(HERE, "telegram")
 CACHE = os.path.join(ROMS, "groups.json")
 BOT_GROUPS = "~/.config/axbot/groups.json"
-LUNARIS_OTA = "https://raw.githubusercontent.com/LunarisAOSP-Oneplus9Series/OTA/refs/heads/op9"
 PD = "https://pixeldrain.com/api"
 COLOURS = {"green": "success", "blue": "primary", "red": "danger"}
 MODELS = {"lemonade": "OnePlus 9", "lemonadep": "OnePlus 9 Pro"}
@@ -60,8 +59,8 @@ def load_env():
 
 
 def web(url, headers=None, timeout=20):
-    """Open a page. Tries 3 times, because some mobile networks drop connections at random."""
-    for left in (2, 1, 0):
+    """Open a page. Tries 6 times, because some mobile networks drop connections at random."""
+    for left in range(5, -1, -1):
         try:
             return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "curl/8", **(headers or {})}), timeout=timeout)
         except urllib.error.HTTPError:
@@ -69,6 +68,7 @@ def web(url, headers=None, timeout=20):
         except OSError:
             if not left:
                 raise
+            time.sleep(0.5)
 
 
 def fetch(url, headers=None):
@@ -185,7 +185,7 @@ def rom_type(name):
     return "OFFICIAL" if "-OFFICIAL" in name and "UNOFFICIAL" not in name else "UNOFFICIAL"
 
 
-def src_official(a):
+def src_official(a, s):
     dirs = [a.official_dir] if a.official_dir else [f"{REPO}/../vendor/official_devices", f"{REPO}/../official_devices"]
     root = next((d for d in dirs if os.path.isdir(f"{d}/OTA")), None) or die("official_devices not found (pass --official-dir <path>)")
 
@@ -195,34 +195,43 @@ def src_official(a):
         except (OSError, ValueError, LookupError) as e:
             die(f"OTA/{flavor}/{a.device}.json: {e}")
     g, v = man("GMS"), man("VANILLA")
-    try:
-        m = re.search(r"Build Date: (\d+)/(\d+)/(\d+)", open(f"{root}/OTA/CHANGELOG/{a.device}.txt").read())
-    except OSError:
-        m = None
-    day = datetime.date(int(m[3]), int(m[2]), int(m[1])) if m else utc_day(g["datetime"])
-    return dict(date_values(day), version=g["version"], romtype=g["romtype"], filename=g["filename"], hashname="MD5",
+    return dict(date_values(utc_day(g["datetime"])), version=g["version"], romtype=g["romtype"], filename=g["filename"], hashname="MD5",
                 url=g["url"], size=size_text(g["size"]), hash=g["id"], url2=v["url"], size2=size_text(v["size"]), hash2=v["id"])
 
 
-def src_lunaris(a):
+def newest_changes(text):
+    """The newest entry (everything above the first ===== line) as post text: its points and section names.
+    The title and date are left out, and so are the sections that repeat in every entry."""
+    entry = next((e for e in re.split(r"(?m)^=+\s*$", text) if e.strip()), "")
+    out, skip = [], False
+    for l in entry.splitlines():
+        t = l.strip()
+        if m := re.match(r"[-*•→]\s*(.+)", t):
+            if not skip:
+                out.append("• " + m[1])
+        elif t.endswith(":"):
+            skip = t.lower().startswith(("initial features", "known issues"))
+            if not skip:
+                out += ["", t]
+        elif t and l[0].isspace() and out and not skip:  # a long point continued on the next line
+            out[-1] += " " + t
+    return "\n".join(out).strip(), entry
+
+
+def read_changes(url, version):
     try:
-        r = json.loads(fetch(f"{LUNARIS_OTA}/{a.device}.json"))["response"][0]
-        log = fetch(f"{LUNARIS_OTA}/changelogs/{a.device}.txt").decode()
-    except (OSError, ValueError, LookupError) as e:
-        die(f"Lunaris OTA repo, {a.device}: {e}")
-    return dict(date_values(utc_day(r["timestamp"])), version=r["version"], romtype=rom_type(r["filename"]), filename=r["filename"],
-                hashname="MD5", hash=r["md5"], url=r["download"], size=size_text(r["size"]), changes=newest_changes(log))
+        text, entry = newest_changes(fetch(url).decode())
+    except (OSError, ValueError) as e:
+        die(f"cannot read the changelog {url} ({e})")
+    if not text:
+        die(f"the newest entry in {url} has no \"- \" points")
+    if not re.search(rf"(?<![\d.]){re.escape(version)}(?![\d.]*\d)", entry):
+        print(f"note: the newest changelog entry does not mention {version}, is it still the old one?", file=sys.stderr)
+    return text
 
 
-def newest_changes(log):
-    """The newest entry of a changelog file, without its title, date and heading."""
-    lines = [l.rstrip() for l in re.split(r"^={5,}\s*$", log, flags=re.M)[0].splitlines()]
-    lines = [l for l in lines if not re.fullmatch(r"\s*|Changelog|Device Changelog|\d+/\d+/\d+", l)]
-    return "\n".join(re.sub(r"^[-*] ", "• ", l) for l in lines)
-
-
-def src_pixeldrain(a):
-    return from_url(a) if a.url else newest_zip(a)
+def src_pixeldrain(a, s):
+    return from_url(a) if a.url else newest_zip(a, s["folder"])
 
 
 def zip_values(name, size, ts, url, hashname, hashv):
@@ -236,38 +245,53 @@ def recovery_link(folder):
     """The recovery folder by its own share id: a path under the ROM's share would let visitors browse up."""
     try:
         d = json.loads(fetch(folder + "?stat"))
-        rid = d["path"][d["base_index"]].get("id")
-    except (OSError, ValueError, LookupError):
-        rid = None
+        rid, why = d["path"][d["base_index"]].get("id"), "the folder is not shared"
+    except (OSError, ValueError, LookupError) as e:
+        if getattr(e, "code", 0) != 404:
+            die(f"cannot read the recovery folder ({e}), try again")
+        rid, why = None, f"{urllib.parse.unquote(folder.split('/filesystem/')[-1].partition('/')[2])} does not exist on pixeldrain"
     if not rid:
-        print("note: no Recovery button, the folder is missing or not shared", file=sys.stderr)
+        print(f"note: no Recovery link, {why}", file=sys.stderr)
     return f"https://pixeldrain.com/d/{rid}" if rid else ""
 
 
-def newest_zip(a):
+def zip_date(name):
+    return (re.search(r"-(\d{8,14})(?:-|\.zip$)", name) or [0, ""])[1][:8]
+
+
+def newest_zip(a, where):
+    """Newest zip in `where` (post.ini "folder"); N.x stands for the highest version folder, --beta is test/."""
     key = os.environ.get("PIXELDRAIN_API_KEY") or die("set PIXELDRAIN_API_KEY in scripts/.env (or pass --url)")
     auth = {"Authorization": "Basic " + base64.b64encode(f":{key}".encode()).decode()}
-    get = lambda p, q="?stat": fetch(f"{PD}/filesystem/{urllib.parse.quote(p)}{q}", auth)
+    get = lambda p, q="?stat": fetch(f"{PD}/filesystem/me/{urllib.parse.quote(p)}{q}", auth)
+    where = where.replace("{device}", a.device)
+    top, _, sub = where.partition("/")
     try:
-        top = json.loads(get("me/Axion"))
-        folder = "test"
-        if not a.beta:
-            xs = [c["name"] for c in json.loads(get(f"me/Axion/{a.device}"))["children"] if c["type"] == "dir" and re.fullmatch(r"\d+\.x", c["name"])]
-            folder = max(xs, key=lambda n: int(n.split(".")[0])) if xs else die(f"no N.x folder in Axion/{a.device}")
-        zs = [c for c in json.loads(get(f"me/Axion/{a.device}/{folder}"))["children"] if c["type"] == "file"
-              and re.fullmatch(rf"axion-.*-{re.escape(a.device)}\.zip", c["name"]) and ("-VANILLA-" in c["name"]) == a.vanilla]
+        share = json.loads(get(top))
+        share = share["path"][share["base_index"]].get("id") or die(f"{top} is not shared on pixeldrain")
+        if a.beta:
+            sub = sub.removesuffix("/N.x") + "/test"
+        elif sub.endswith("/N.x"):
+            sub = sub.removesuffix("/N.x")
+            xs = [c["name"] for c in json.loads(get(f"{top}/{sub}"))["children"] if c["type"] == "dir" and re.fullmatch(r"\d+\.x", c["name"])]
+            sub += "/" + max(xs, key=lambda n: int(n.split(".")[0])) if xs else die(f"no N.x folder in {top}/{sub}")
+        files = {c["name"]: c for c in json.loads(get(f"{top}/{sub}"))["children"] if c["type"] == "file"}
     except (OSError, ValueError, LookupError) as e:
-        die(f"pixeldrain: {e}")
+        die(f"pixeldrain {where}: {e}")
+    zs = [c for n, c in files.items() if n.endswith(".zip") and zip_date(n)
+          and re.search(rf"-{re.escape(a.device)}(-|\.zip$)", n) and ("-VANILLA-" in n) == a.vanilla]
     if not zs:
-        die(f"no {'VANILLA' if a.vanilla else 'GMS'} {a.device} zip in Axion/{a.device}/{folder}")
-    z = max(zs, key=lambda c: ((re.search(r"-(\d{8,14})-", c["name"]) or [0, ""])[1][:8], c.get("created", "")))
-    try:
-        hn, hv = "MD5", get(f"me/Axion/{a.device}/{folder}/{z['name']}.md5", "").decode().split()[0]
-    except (OSError, IndexError):
-        hn, hv = "SHA256", z.get("sha256_sum") or z["hash_sha256"]
+        die(f"no {'VANILLA' if a.vanilla else 'GMS'} {a.device} zip in {top}/{sub}")
+    z = max(zs, key=lambda c: (zip_date(c["name"]), c.get("created", "")))
+    hn, hv = "SHA256", z.get("sha256_sum") or z["hash_sha256"]
     if a.md5:
         hn, hv = "MD5", a.md5
-    url = f"{PD}/filesystem/{top['path'][top['base_index']]['id']}/{a.device}/{folder}/{urllib.parse.quote(z['name'])}"
+    elif z["name"] + ".md5" in files:
+        try:
+            hn, hv = "MD5", get(f"{top}/{sub}/{z['name']}.md5", "").decode().split()[0]
+        except (OSError, IndexError) as e:
+            print(f"note: could not read the .md5 file ({e}), showing the SHA256", file=sys.stderr)
+    url = f"{PD}/filesystem/{share}/{urllib.parse.quote(sub)}/{urllib.parse.quote(z['name'])}"
     return zip_values(z["name"], z["file_size"], iso_ts(z.get("modified") or z["created"]), url, hn, hv)
 
 
@@ -303,13 +327,18 @@ def from_url(a):
     return zip_values(name, size, ts, a.url, "MD5", a.md5)
 
 
-SOURCES = {"official": src_official, "lunaris": src_lunaris, "pixeldrain": src_pixeldrain}
+SOURCES = {"official": src_official, "pixeldrain": src_pixeldrain}
 
 
 # ---- building the post ----
 def fill(text, vals, esc=True):
     """Replace {placeholders} in one pass, so a value can never be taken for a placeholder."""
     return re.sub(r"\{(\w+)\}", lambda m: (html.escape(str(vals[m[1]])) if esc else str(vals[m[1]])) if m[1] in vals else m[0], text)
+
+
+def drop_empty_links(msg):
+    """A link without an address (no recovery folder) goes away together with the emoji before it."""
+    return re.sub(r"(?:[^\w\s<>]+ )?<a href=\"\">[^<]*</a>[ ]*", "", msg)
 
 
 def parse_buttons(text, vals):
@@ -371,13 +400,17 @@ def rom_names():
 
 def selftest():
     assert fill("{a} {b} {c}", {"a": "<{b}>", "b": 1}) == "&lt;{b}&gt; 1 {c}"
+    assert drop_empty_links('<a href="x">D</a>   🛠 <a href="">Rec</a>   💖 <a href="y">S</a>') == '<a href="x">D</a>   💖 <a href="y">S</a>'
+    assert zip_date("Lunaris-AOSP-lemonade-UNOFFICIAL-3.14-GMS-2026122314.zip") == zip_date("axion-2.9-N-20261223-UNOFFICIAL-CORE-lemonade.zip") == "20261223"
     v = {"url": "https://x/a?b&c", "none": ""}
     assert parse_buttons("\nA | {url} | green ;; B | {none}\nC | {none}", v) == [[{"text": "A", "url": "https://x/a?b&c", "style": "success"}]]
     assert visible_len("<b>a&amp;b</b>😀") == 5
-    assert newest_changes("Changelog\n1/2/2026\n\nDevice Changelog\n- a\n\nKnown issues:\n- b\n=========\n- old\n") == "• a\nKnown issues:\n• b"
     assert date_values(datetime.date(2026, 12, 12))["longdate"] == "12th December 2026"
     c = {"id": "-1", "title": "Lunaris OP9", "username": "lun", "main": False}
     assert matches(c, "lunaris") and matches(c, "@lun") and not matches(c, "main") and not matches(c, " ")
+    new = "LunarisAOSP v3.15\nBuild Date: 26/12/2026\n\n- One\n- Two\n  more\n\nKernel:\n- Three\n\nInitial Features:\n- Old\n\n=====\n\n- Older\n"
+    assert newest_changes(new)[0] == "• One\n• Two more\n\nKernel:\n• Three"
+    assert newest_changes("Changelog\n10/12/2026\n\nDevice Changelog\n- A\n\nKnown issues:\n- B\n=========\n- C")[0] == "• A"
     for rom in rom_names():
         cfg = read_rom(rom)
         for s in cfg.sections()[1:]:
@@ -428,16 +461,18 @@ def main():
                     a.y or a.dry_run or die("with --text - and no terminal, add -y")
             rows, banner, release = parse_buttons(a.button or "", {}), None, False
         else:
-            name = a.post or ("official" if a.o else "build" if (a.beta or a.url or a.vanilla) and "build" in cfg else cfg["rom"]["default"])
+            name = a.post or ("official" if a.o else "release" if (a.beta or a.url or a.vanilla) and "release" in cfg else cfg["rom"]["default"])
             if name not in cfg or name == "rom":
                 die(f"{a.rom} has no post '{name}'")
             s, release = cfg[name], True
             vals = {"device": a.device, "model": MODELS[a.device], "notes": a.notes or "", "beta": "BETA " if a.beta else "", "recovery": "",
-                    "variant": "VANILLA (No Google Apps)" if a.vanilla else "GAPPS (Google Apps Included)", "changes": ""}
-            vals.update(SOURCES[s["source"]](a))
+                    "variant": "VANILLA (No Google Apps)" if a.vanilla else "GAPPS (Google Apps Included)"}
+            vals.update(SOURCES[s["source"]](a, s))
             vals["changelog"] = fill(s.get("changelog", ""), vals, esc=False)
+            if s.get("notes"):
+                vals["changes"] = read_changes(fill(s["notes"], vals, esc=False), vals["version"])
             f = a.m or os.path.join(here, s["message"])
-            msg = fill(open(f, encoding="utf-8").read(), vals)
+            msg = drop_empty_links(fill(open(f, encoding="utf-8").read(), vals))
             rows = parse_buttons(s.get("buttons", ""), vals)
             banner = os.path.join(here, s["banner"]) if s.get("banner") else None
         if a.e:
@@ -475,7 +510,9 @@ def main():
         die(f"bot token: {e}")
     chats = [chat_info(os.environ["TG_CHAT_ID"], me, main=True)]
     chats += [c for c in (chat_info(i, me) for i in bot_groups()) if c["id"] != chats[0]["id"]]
-    if not cfg:
+    if not cfg:  # the bot's list plus every group a post.ini names
+        for rom in rom_names():
+            chats += [c for c in find_chats(read_rom(rom)["rom"].get("chats", ""), chats, me)[0] if c["id"] not in [x["id"] for x in chats]]
         return show_chats(chats)
     if a.to:
         picked, missing = find_chats(a.to, chats, me)

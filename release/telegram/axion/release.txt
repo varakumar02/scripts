@@ -1,0 +1,13 @@
+🚀 <b>AxionOS v{version} {beta}{romtype} — {model} ({device})</b>
+By <a href="https://t.me/Varakumar">T๏иy</a>
+
+▫️ <b>Date:</b> {longdate}
+▫️ <b>GMS:</b> {size}
+🔐 <b>{hashname}:</b> <code>{hash}</code>
+
+✨ <b>What's new</b>
+<blockquote expandable>{changes}</blockquote>
+
+📝 <a href="{changelog}">Changelogs</a>   💖 <a href="https://t.me/axionos_op9/7376">Sponsor</a>
+
+#A16 #{device} #Axion #LevionKernel

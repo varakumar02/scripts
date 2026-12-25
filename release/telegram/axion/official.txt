@@ -2,12 +2,15 @@
 By <a href="https://t.me/Varakumar">T๏иy</a>
 
 ▫️ <b>Date:</b> {longdate}
-▫️ <b>GMS</b> {size} · <b>Vanilla</b> {size2}
 
-<blockquote expandable>🔐 <b>MD5</b>
-<b>GMS</b>      <code>{hash}</code>
-<b>Vanilla</b>  <code>{hash2}</code></blockquote>
+▫️ <b>GMS</b> · {size}
+🔐 <code>{hash}</code>
+▫️ <b>Vanilla</b> · {size2}
+🔐 <code>{hash2}</code>
 
-📜 <a href="https://github.com/AxionAOSP/axion_changelogs">Source</a> · <a href="{changelog}">Device</a>   🛠 <a href="https://pixeldrain.com/d/49oNHeMP">Recovery</a>   💖 <a href="https://t.me/axionos_op9/7376">Sponsor</a>
+✨ <b>What's new</b>
+<blockquote expandable>{changes}</blockquote>
+
+📝 <a href="https://github.com/AxionAOSP/axion_changelogs">Source</a> · <a href="{changelog}">Device</a>   🛠 <a href="https://pixeldrain.com/d/49oNHeMP">Recovery</a>   💖 <a href="https://t.me/axionos_op9/7376">Sponsor</a>
 
 #A16 #{device} #Axion #LevionKernel

@@ -2,19 +2,20 @@
 """tg_post.sh: announce a build in your Telegram groups.
 
   ./tg_post.sh                      list the ROMs and their posts
-  ./tg_post.sh axion                official release post
-  ./tg_post.sh axion -p release       newest build on pixeldrain (--beta: from test/)
-  ./tg_post.sh lunaris              newest build on pixeldrain, notes from its changelog
+  ./tg_post.sh <rom> [post] [device]
+  ./tg_post.sh axion                official GMS and Vanilla post, lemonade
+  ./tg_post.sh axion release        newest build on pixeldrain (--beta: from test/)
+  ./tg_post.sh lunaris lemonadep    newest Lunaris build on pixeldrain for the 9 Pro
   ./tg_post.sh groups               groups the bot can post and pin in
 
-  -d, --device <name>   lemonade (default) or lemonadep
-  --to <a,b>            groups to post in, instead of asking (name, @username, id, main)
+  post                  a [section] of the ROM's post.ini; left out: its default
+  device                lemonade (default) or lemonadep; -d <device> works too
+  --to <a,b>            other groups than the ROM's own (name, @username, id, main)
   --test                send it only to you, in the bot's private chat
   --dry-run             show the post, send nothing
   -e                    edit the message in $EDITOR first
-  -y                    do not ask; posts in the ROM's first group unless --to is given
+  -y                    no questions: posts in the ROM's first group, or in --to
   --no-pin              do not pin the post
-  -p <post>             which [section] of post.ini;  -o is short for -p official
   -m <file>             another message file
   --notes "text"        fills {notes}
   --vanilla, --beta, --url <link>, --md5 <sum>      for the pixeldrain post
@@ -398,7 +399,25 @@ def rom_names():
     return sorted(d for d in os.listdir(ROMS) if os.path.exists(os.path.join(ROMS, d, "post.ini")))
 
 
+def yes(question):
+    return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+
+
+def pick_words(words, posts):
+    """The words after the ROM, in any order: which post and which device."""
+    post = device = None
+    for w in words:
+        if w in posts and not post:
+            post = w
+        elif w in MODELS and not device:
+            device = w
+        else:
+            die(f"'{w}' is not a post ({', '.join(posts)}) or device ({', '.join(MODELS)}), or is one too many")
+    return post, device
+
+
 def selftest():
+    assert pick_words(["lemonadep", "release"], ["official", "release"]) == ("release", "lemonadep") and pick_words([], []) == (None, None)
     assert fill("{a} {b} {c}", {"a": "<{b}>", "b": 1}) == "&lt;{b}&gt; 1 {c}"
     assert drop_empty_links('<a href="x">D</a>   🛠 <a href="">Rec</a>   💖 <a href="y">S</a>') == '<a href="x">D</a>   💖 <a href="y">S</a>'
     assert zip_date("Lunaris-AOSP-lemonade-UNOFFICIAL-3.14-GMS-2026122314.zip") == zip_date("axion-2.9-N-20261223-UNOFFICIAL-CORE-lemonade.zip") == "20261223"
@@ -422,15 +441,15 @@ def selftest():
 
 def main():
     p = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    p.add_argument("rom", nargs="?")
-    p.add_argument("-d", "--device", default="lemonade", choices=list(MODELS))
+    p.add_argument("words", nargs="*")
+    p.add_argument("-d", "--device", choices=list(MODELS))
     for f in ("--to", "-m", "--notes", "--url", "--md5", "--text", "--button", "--official-dir"):
         p.add_argument(f, default=None)
-    for f in ("--test", "--dry-run", "-e", "-y", "--no-pin", "--vanilla", "--beta", "-o", "--selftest"):
+    for f in ("--test", "--dry-run", "-e", "-y", "--no-pin", "--vanilla", "--beta", "--selftest"):
         p.add_argument(f, action="store_true")
-    p.add_argument("-p", dest="post")
     p.add_argument("-h", "--help", action="store_true")
-    a = p.parse_args()
+    a = p.parse_intermixed_args()
+    a.rom, *words = a.words or [None]
     if a.help:
         return print(__doc__.strip())
     if a.selftest:
@@ -440,12 +459,16 @@ def main():
             c = read_rom(rom)
             posts = [s + (" (default)" if s == c["rom"]["default"] else "") for s in c.sections() if s != "rom"]
             print(f"{rom:10} posts: {', '.join(posts)}\n{'':10} groups: {c['rom'].get('chats', '')}")
-        return print("\n./tg_post.sh <rom> --dry-run shows the post, -h all options")
+        return print("\n./tg_post.sh <rom> [post] [device] --dry-run shows the post, -h all options")
 
     load_env()
     if not (os.environ.get("TG_BOT_TOKEN") and os.environ.get("TG_CHAT_ID")):
         die("set TG_BOT_TOKEN and TG_CHAT_ID in scripts/.env (see .env.example)")
     cfg = read_rom(a.rom) if a.rom != "groups" else None
+    a.post, device = pick_words(words, cfg.sections()[1:] if cfg else [])
+    if a.device and device and a.device != device:
+        die(f"two devices given: {device} and {a.device}")
+    a.device = a.device or device or "lemonade"
     if a.test and not os.environ.get("TG_OWNER_ID"):
         die("--test needs TG_OWNER_ID in scripts/.env")
 
@@ -461,9 +484,7 @@ def main():
                     a.y or a.dry_run or die("with --text - and no terminal, add -y")
             rows, banner, release = parse_buttons(a.button or "", {}), None, False
         else:
-            name = a.post or ("official" if a.o else "release" if (a.beta or a.url or a.vanilla) and "release" in cfg else cfg["rom"]["default"])
-            if name not in cfg or name == "rom":
-                die(f"{a.rom} has no post '{name}'")
+            name = a.post or ("release" if (a.beta or a.url or a.vanilla) and "release" in cfg else cfg["rom"]["default"])
             s, release = cfg[name], True
             vals = {"device": a.device, "model": MODELS[a.device], "notes": a.notes or "", "beta": "BETA " if a.beta else "", "recovery": "",
                     "variant": "VANILLA (No Google Apps)" if a.vanilla else "GAPPS (Google Apps Included)"}
@@ -525,25 +546,15 @@ def main():
         if a.y:
             picked = own[:1]
         else:
-            print(f"Groups for {cfg['rom']['name']}:")
-            show_chats(own)
-            ans = input("Post where? Numbers like 1,2, 'all', 'more' for every group, Enter to stop: ").strip().lower()
-            if ans == "more":
-                own = chats
-                show_chats(own)
-                ans = input("Post where? Numbers like 1,2, Enter to stop: ").strip().lower()
-            if not ans:
+            picked = [c for c in own if yes(f"Post in {c['title']}?")]
+            if own and not picked:
                 return print("stopped, nothing sent")
-            nums = range(1, len(own) + 1) if ans == "all" else [int(x) if x.isdigit() else 0 for x in re.split(r"[ ,]+", ans)]
-            if not all(1 <= x <= len(own) for x in nums):
-                die("not a number from the list, nothing sent")
-            picked = [own[x - 1] for x in dict.fromkeys(nums)]
     bad = [c for c in picked if not c["post"]]
     if bad:
         die("cannot post in " + ", ".join(f"{c['title']} ({c['why']})" for c in bad))
     if not picked:
         die("no group to post in; use --to")
-    if not a.y and input(f"Send to {', '.join(c['title'] for c in picked)}? [y/N] ").strip().lower() != "y":
+    if a.to and not a.y and not yes(f"Post in {', '.join(c['title'] for c in picked)}?"):
         return print("stopped, nothing sent")
     failed = 0
     for c in picked:

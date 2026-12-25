@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+<remote name="lunaris-gh" fetch="https://github.com/" />
+<!-- SSH remote for the LunarisAOSP-Oneplus9Series forks and varakumar02 repos -->
+<remote name="github-ssh" fetch="ssh://git@github.com/" />
+<!-- lemonade trees with the 6.12 kernel (6.12 branches = lun + the 6.12-only commits) -->
+<project name="varakumar02/Levion_upstream_sm8350" path="kernel/oneplus/sm8350" revision="ksun" remote="github-ssh" clone-depth="1" />
+<project name="LunarisAOSP-Oneplus9Series/android_device_oneplus_lemonade" path="device/oneplus/lemonade" revision="lun" remote="github-ssh" />
+<project name="LunarisAOSP-Oneplus9Series/android_device_oneplus_sm8350-common" path="device/oneplus/sm8350-common" revision="6.12" remote="github-ssh" />
+<project name="LunarisAOSP-Oneplus9Series/android_hardware_oplus" path="hardware/oplus" revision="6.12" remote="github-ssh" />
+<project name="varakumar02/proprietary_vendor_oneplus_lemonade" path="vendor/oneplus/lemonade" revision="aox" remote="github-ssh" />
+<project name="varakumar02/proprietary_vendor_oneplus_sm8350-common" path="vendor/oneplus/sm8350-common" revision="aox" remote="github-ssh" />
+<project name="varakumar02/vendor_oneplus_dolby" path="vendor/sony/dolby" revision="aox" remote="github-ssh" />
+<project name="varakumar02/open_oplus_camera" path="vendor/oplus/camera" revision="aox" remote="github-ssh" />
+<project name="varakumar02/open_oplus_camera_blobs" path="vendor/oplus/camera-blobs" revision="aox" remote="github-ssh" />
+<project name="LineageOS/android_hardware_pixelworks_interfaces" path="hardware/pixelworks/interfaces" revision="lineage-23.2" remote="lunaris-gh" />
+
+<!-- Bluetooth module: our fork (already has every Lunaris commit) with dual A2DP audio sharing, LE Audio and codec work -->
+<remove-project path="packages/modules/Bluetooth" />
+<project name="varakumar02/packages_modules_Bluetooth" path="packages/modules/Bluetooth" revision="aox" remote="github-ssh" />
+
+<!-- Additional security settings app -->
+<project name="varakumar02/PrivacySettings" path="packages/apps/PrivacySettings" revision="aox" remote="github-ssh" />
+
+<!-- codesigning -->
+<project name="Jammy555/vendor_evolution-priv_keys-template" path="vendor/lineage-priv/keys" revision="master" remote="lunaris-gh" />
+
+<!-- build.sh, track_changes.sh and otauploader.sh at the ROM root (build.sh and otauploader.sh detect Axion or Lunaris) -->
+<project name="varakumar02/scripts" path="scripts" revision="aox" remote="github-ssh">
+<linkfile src="build/build.sh" dest="build.sh" />
+<linkfile src="sync/track_changes.sh" dest="track_changes.sh" />
+<linkfile src="release/otauploader.sh" dest="otauploader.sh" />
+</project>
+
+</manifest>

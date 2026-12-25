@@ -1,0 +1,14 @@
+🌙 <b>LunarisAOSP v{version} {romtype} — {model} ({device})</b>
+By <a href="https://t.me/Varakumar">T๏иy</a>
+
+▫️ <b>Date:</b> {longdate}
+▫️ <b>Size:</b> {size} (GMS)
+
+✨ <b>What's new</b>
+<blockquote expandable>{changes}</blockquote>
+<blockquote expandable>🔐 <b>{hashname}</b>
+<code>{hash}</code></blockquote>
+
+📜 <a href="{changelog}">Full changelog</a> · <a href="https://t.me/lunaris_hub">Source changelog</a>
+
+#A16 #{device} #Lunaris #LevionKernel

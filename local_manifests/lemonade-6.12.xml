@@ -5,8 +5,8 @@
 <!-- lemonade trees with the 6.12 kernel (test) -->
 <project name="varakumar02/Levion_upstream_sm8350" path="kernel/oneplus/sm8350" revision="ksun" remote="github-ssh" clone-depth="1" />
 <project name="varakumar02/android_device_oneplus_lemonade" path="device/oneplus/lemonade" revision="aox" remote="github-ssh" />
-<project name="varakumar02/android_device_oneplus_sm8350-common" path="device/oneplus/sm8350-common" revision="test_upstream" remote="github-ssh" />
-<project name="varakumar02/android_hardware_oplus" path="hardware/oplus" revision="test_upstream" remote="github-ssh" />
+<project name="varakumar02/android_device_oneplus_sm8350-common" path="device/oneplus/sm8350-common" revision="6.12" remote="github-ssh" />
+<project name="varakumar02/android_hardware_oplus" path="hardware/oplus" revision="6.12" remote="github-ssh" />
 <project name="varakumar02/proprietary_vendor_oneplus_lemonade" path="vendor/oneplus/lemonade" revision="aox" remote="github-ssh" />
 <project name="varakumar02/proprietary_vendor_oneplus_sm8350-common" path="vendor/oneplus/sm8350-common" revision="aox" remote="github-ssh" />
 <project name="varakumar02/vendor_oneplus_dolby" path="vendor/sony/dolby" revision="aox" remote="github-ssh" />

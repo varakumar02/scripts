@@ -105,7 +105,7 @@ By <a href="https://t.me/Varakumar">T๏иy</a>
 <b>GMS</b>      <code>{g['id']}</code>
 <b>Vanilla</b>  <code>{v['id']}</code></blockquote>
 
-📜 <a href="https://github.com/AxionAOSP/axion_changelogs">Source</a> · <a href="https://github.com/AxionAOSP/official_devices/blob/main/OTA/CHANGELOG/{dev}.txt">Device</a>   🛠 <a href="https://pixeldrain.com/d/49oNHeMP">Recovery</a>   💬 <a href="{support}">Support group</a>
+📜 <a href="https://github.com/AxionAOSP/axion_changelogs">Source</a> · <a href="https://github.com/AxionAOSP/official_devices/blob/main/OTA/CHANGELOG/{dev}.txt">Device</a>   🛠 <a href="https://pixeldrain.com/d/49oNHeMP">Recovery</a>   💖 <a href="https://t.me/axionos_op9/7376">Sponsor</a>
 
 #A16 #{dev} #Axion #LevionKernel""")
 OFFICIAL_PY

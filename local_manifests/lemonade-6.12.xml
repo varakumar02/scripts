@@ -18,12 +18,6 @@
 <remove-project path="packages/modules/Bluetooth" />
 <project name="varakumar02/packages_modules_Bluetooth" path="packages/modules/Bluetooth" revision="aox" remote="github-ssh" />
 
-<!-- Kernel Manager: our forks (profiles, app profiles, boot protection, heat management) -->
-<remove-project path="axion_sdk" />
-<project name="varakumar02/android_axion_sdk" path="axion_sdk" revision="aox" remote="github-ssh" />
-<remove-project path="packages/apps/AxionParts" />
-<project name="varakumar02/android_packages_apps_AxionParts" path="packages/apps/AxionParts" revision="aox" remote="github-ssh" />
-
 <!-- Datura firewall (port of esecoder/Datura-Firewall, included here) -->
 <project name="varakumar02/Datura-Firewall" path="packages/apps/Datura-Firewall" revision="aox" remote="github-ssh" />
 

@@ -28,6 +28,7 @@ Every ROM has a folder in release/telegram/: post.ini (groups, buttons, colours)
 the banner. A new ROM is a new folder.
 Placeholders: {device} {model} {version} {romtype} {date} {longdate} {filename} {size} {url} {hash}
 {hashname} {changelog} {changes} {notes} {variant} {beta} {recovery}; official also {url2} {size2} {hash2}.
+{changes} that are too long for the post stop after the last point that fits, with .... below it.
 
 Needs TG_BOT_TOKEN and TG_CHAT_ID in scripts/.env; TG_OWNER_ID for --test, PIXELDRAIN_API_KEY for
 pixeldrain. The other groups come from the bot's own list (what /groups shows): read directly on the
@@ -217,6 +218,17 @@ def newest_changes(text):
         elif t and l[0].isspace() and out and not skip:  # a long point continued on the next line
             out[-1] += " " + t
     return "\n".join(out).strip(), entry
+
+
+def fit_changes(render, changes, limit):
+    """The post with as many whole points of the changes as Telegram allows, and .... when some are left out."""
+    lines, msg = changes.split("\n"), render(changes)
+    while visible_len(msg) > limit and len(lines) > 1:
+        lines.pop()
+        while len(lines) > 1 and not lines[-1].startswith("• "):  # no section name without points
+            lines.pop()
+        msg = render("\n".join(lines + ["...."]))
+    return msg
 
 
 def read_changes(url, version):
@@ -430,6 +442,9 @@ def selftest():
     new = "LunarisAOSP v3.15\nBuild Date: 26/12/2026\n\n- One\n- Two\n  more\n\nKernel:\n- Three\n\nInitial Features:\n- Old\n\n=====\n\n- Older\n"
     assert newest_changes(new)[0] == "• One\n• Two more\n\nKernel:\n• Three"
     assert newest_changes("Changelog\n10/12/2026\n\nDevice Changelog\n- A\n\nKnown issues:\n- B\n=========\n- C")[0] == "• A"
+    post = lambda c: f"<b>{c}</b>"
+    assert fit_changes(post, "• One\n• Two", 11) == "<b>• One\n• Two</b>"
+    assert fit_changes(post, "• One\n• Two\n\nKernel:\n• Three", 24) == "<b>• One\n• Two\n....</b>"
     for rom in rom_names():
         cfg = read_rom(rom)
         for s in cfg.sections()[1:]:
@@ -493,9 +508,11 @@ def main():
             if s.get("notes"):
                 vals["changes"] = read_changes(fill(s["notes"], vals, esc=False), vals["version"])
             f = a.m or os.path.join(here, s["message"])
-            msg = drop_empty_links(fill(open(f, encoding="utf-8").read(), vals))
+            template = open(f, encoding="utf-8").read()
             rows = parse_buttons(s.get("buttons", ""), vals)
             banner = os.path.join(here, s["banner"]) if s.get("banner") else None
+            msg = fit_changes(lambda c: drop_empty_links(fill(template, {**vals, "changes": c})).strip(), vals.get("changes", ""),
+                              1024 if banner and os.path.exists(banner) else 4096)
         if a.e:
             with tempfile.NamedTemporaryFile("w+", suffix=".html", encoding="utf-8") as t:
                 t.write(msg); t.flush()

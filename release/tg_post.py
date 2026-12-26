@@ -15,7 +15,7 @@
   --dry-run             show the post, send nothing
   -e                    edit the message in $EDITOR first
   -y                    no questions: posts in the ROM's first group, or in --to
-  --no-pin              do not pin the post
+  --no-pin              do not pin the post (debug, test and beta builds are never pinned)
   -m <file>             another message file
   --notes "text"        fills {notes}
   --vanilla, --beta, --url <link>, --md5 <sum>      for the pixeldrain post
@@ -185,6 +185,11 @@ def iso_ts(s):
 
 def rom_type(name):
     return "OFFICIAL" if "-OFFICIAL" in name and "UNOFFICIAL" not in name else "UNOFFICIAL"
+
+
+def is_debug(name, url):
+    """Debug and test builds (also everything in a test/ folder) are never pinned."""
+    return bool(re.search(r"(?i)(?<![a-z])(debug|userdebug|eng|test|beta)(?![a-z])", name) or "/test/" in url)
 
 
 def src_official(a, s):
@@ -442,6 +447,8 @@ def selftest():
     new = "LunarisAOSP v3.15\nBuild Date: 26/12/2026\n\n- One\n- Two\n  more\n\nKernel:\n- Three\n\nInitial Features:\n- Old\n\n=====\n\n- Older\n"
     assert newest_changes(new)[0] == "• One\n• Two more\n\nKernel:\n• Three"
     assert newest_changes("Changelog\n10/12/2026\n\nDevice Changelog\n- A\n\nKnown issues:\n- B\n=========\n- C")[0] == "• A"
+    assert is_debug("axion-3.0-N-20261226-DEBUG-lemonade.zip", "") and is_debug("a.zip", "https://x/Axion/lemonade/test/a.zip")
+    assert not is_debug("Lunaris-AOSP-lemonade-UNOFFICIAL-3.15-GMS-2026122613.zip", "https://x/Builds/lemonade/a.zip")
     post = lambda c: f"<b>{c}</b>"
     assert fit_changes(post, "• One\n• Two", 11) == "<b>• One\n• Two</b>"
     assert fit_changes(post, "• One\n• Two\n\nKernel:\n• Three", 24) == "<b>• One\n• Two\n....</b>"
@@ -519,6 +526,7 @@ def main():
                 subprocess.run([*shlex.split(os.environ.get("EDITOR", "vi")), t.name], check=True)
                 msg = open(t.name, encoding="utf-8").read()
         msg = "\n".join(l.rstrip() for l in msg.strip().splitlines()) or die("empty message")
+        pin = release and not a.no_pin and not (a.beta or is_debug(vals["filename"], vals["url"]))
         n = visible_len(msg)
         if n > 4096:
             die(f"the message has {n} characters, Telegram allows 4096")
@@ -534,12 +542,14 @@ def main():
         for row in rows:
             for b in row:
                 print(f"button:  [{b['text']}] {names.get(b.get('style'), 'no colour')} -> {b['url']}  ({link_state(b['url'])})")
-        if release and sum(map(len, rows)) == 1:
+        if release and not pin:
+            print("pinned:  no")
+        elif release and sum(map(len, rows)) == 1:
             print("pinned:  one button, so Telegram shows it in the pinned bar")
         if a.dry_run:
             return print("--dry-run: nothing sent")
         if a.test:
-            return send({"id": os.environ["TG_OWNER_ID"], "title": "your private chat"}, msg, rows, banner, release and not a.no_pin)
+            return send({"id": os.environ["TG_OWNER_ID"], "title": "your private chat"}, msg, rows, banner, pin)
 
     # where to post it
     try:
@@ -576,7 +586,7 @@ def main():
     failed = 0
     for c in picked:
         try:
-            send(c, msg, rows, banner, release and not a.no_pin)
+            send(c, msg, rows, banner, pin)
         except TgError as e:
             failed = 1
             print(f"NOT sent to {c['title']}: {e}", file=sys.stderr)

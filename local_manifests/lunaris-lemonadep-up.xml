@@ -3,12 +3,12 @@
 <remote name="lunaris-gh" fetch="https://github.com/" />
 <!-- SSH remote for the LunarisAOSP-Oneplus9Series forks and varakumar02 repos -->
 <remote name="github-ssh" fetch="ssh://git@github.com/" />
-<!-- lemonade trees with the 6.12 kernel (6.12 branches = lun + the 6.12-only commits) -->
-<project name="varakumar02/Levion_upstream_sm8350" path="kernel/oneplus/sm8350" revision="ksun" remote="github-ssh" clone-depth="1" />
-<project name="LunarisAOSP-Oneplus9Series/android_device_oneplus_lemonade" path="device/oneplus/lemonade" revision="lun" remote="github-ssh" />
-<project name="LunarisAOSP-Oneplus9Series/android_device_oneplus_sm8350-common" path="device/oneplus/sm8350-common" revision="6.12" remote="github-ssh" />
-<project name="LunarisAOSP-Oneplus9Series/android_hardware_oplus" path="hardware/oplus" revision="6.12" remote="github-ssh" />
-<project name="varakumar02/proprietary_vendor_oneplus_lemonade" path="vendor/oneplus/lemonade" revision="aox" remote="github-ssh" />
+<!-- lemonadep trees with the 7.3 kernel (lun-up branches = lun + the commits for newer kernels) -->
+<project name="varakumar02/Levion_upstream_sm8350" path="kernel/oneplus/sm8350" revision="7.3ksun" remote="github-ssh" clone-depth="1" />
+<project name="LunarisAOSP-Oneplus9Series/android_device_oneplus_lemonadep" path="device/oneplus/lemonadep" revision="lun" remote="github-ssh" />
+<project name="LunarisAOSP-Oneplus9Series/android_device_oneplus_sm8350-common" path="device/oneplus/sm8350-common" revision="lun-up" remote="github-ssh" />
+<project name="LunarisAOSP-Oneplus9Series/android_hardware_oplus" path="hardware/oplus" revision="lun-up" remote="github-ssh" />
+<project name="varakumar02/proprietary_vendor_oneplus_lemonadep" path="vendor/oneplus/lemonadep" revision="aox" remote="github-ssh" />
 <project name="varakumar02/proprietary_vendor_oneplus_sm8350-common" path="vendor/oneplus/sm8350-common" revision="aox" remote="github-ssh" />
 <project name="varakumar02/vendor_oneplus_dolby" path="vendor/sony/dolby" revision="aox" remote="github-ssh" />
 <project name="varakumar02/open_oplus_camera" path="vendor/oplus/camera" revision="aox" remote="github-ssh" />
